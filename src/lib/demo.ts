@@ -63,6 +63,34 @@ const PSG = 'demo-5'
 const BRAZIL = 'demo-6'
 const WHITE_SNEAKERS = 'demo-7'
 
+// 編集画面で2つの画像候補が並ぶ様子を見せるための見本。外部のサイトには取りに行かない
+const SAMPLE_SITE_IMAGE = new URL(
+  `${import.meta.env.BASE_URL}demo-site-image.svg`,
+  globalThis.location?.origin ?? 'https://ka1se1.github.io',
+).href
+
+// 商品候補の見本。店もページも架空で、.example は実在しないことが保証されたドメイン
+const sampleProducts = [
+  {
+    url: 'https://shop-a.example/products/samba-og-grey',
+    name: 'サンバ OG グレー（見本）',
+    brand: 'adidas',
+    image_url: SAMPLE_SITE_IMAGE,
+    price: 15400,
+    currency: 'JPY',
+    site_name: '見本ストアA',
+  },
+  {
+    url: 'https://shop-b.example/products/samba-og-suede',
+    name: 'サンバ OG スエード（見本）',
+    brand: 'adidas',
+    image_url: SAMPLE_SITE_IMAGE,
+    price: 14300,
+    currency: 'JPY',
+    site_name: '見本ストアB',
+  },
+]
+
 const items: ClosetItem[] = [
   item(SHIRT, '白オックスフォードシャツ', 'tops', ['白'], 1, {
     favorite: true,
@@ -79,6 +107,8 @@ const items: ClosetItem[] = [
     formality: 2,
     last_worn_at: '2026-12-30',
     purchase_price: 15400,
+    image_path: 'demo/samba.jpg', // 実体はない。デモではシルエットを表示する
+    image_url: SAMPLE_SITE_IMAGE,
   }),
   item(COAT, 'グレーウールコート', 'outer', ['グレー'], 4, {
     material: 'ウール',
@@ -343,9 +373,25 @@ export function createDemoRepo(): Repo {
       outfits = outfits.filter((o) => o.id !== id)
       logs = logs.map((l) => (l.outfit_id === id ? { ...l, outfit_id: null } : l))
     },
-    importUrl: async () => {
-      throw new DemoError('デモでは商品ページを読み取れません。')
+    // 見本の候補だけは、用意した内容を返す。通信はしない
+    importUrl: async (url) => {
+      const product = sampleProducts.find((p) => p.url === url)
+      if (!product) throw new DemoError('デモでは商品ページを読み取れません。')
+      return product
     },
+    // 検索はしない。Search Suggestions も、Google検索を使うときだけのものなので空
+    findProducts: async () => ({
+      candidates: sampleProducts.map(({ url, name, site_name, price }) => ({
+        url,
+        title: name,
+        shop: site_name,
+        price,
+      })),
+      suggestions: [],
+    }),
+    // デモの認識は画像を見ないので、取得もしない
+    fetchSiteImage: deny,
+    fetchStoredImage: deny,
     // 渡された写真は見ない。見本であることは画面に出す
     recognizeItem: async () => ({
       name: 'adidas サンバOG グレースエード スニーカー',

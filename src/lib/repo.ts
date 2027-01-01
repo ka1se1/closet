@@ -1,8 +1,10 @@
 import { errorCode } from './errors'
 import { safeHttpUrl } from './format'
 import { toUploadJpeg } from './image'
-import { importErrorMessage, parseImported } from './importUrl'
-import { parseRecognition, recognizeErrorMessage, toBase64, type AiTag } from './recognize'
+import { importErrorMessage, parseImported, siteImageErrorMessage } from './importUrl'
+import { imageFileName, type ImageSource } from './itemImages'
+import { parseProducts, productsErrorMessage, toProductQuery } from './products'
+import { parseRecognition,recognizeErrorMessage, toBase64, type AiTag } from './recognize'
 import { isUuid, newInviteCode } from './sharing'
 import { supabase } from './supabase'
 import {
@@ -44,6 +46,8 @@ export function createSupabaseRepo(userId: string): Repo {
   let brands: Brand[] = []
   // 保存に失敗して再送するとき、同じ写真を二重にアップロードしないための控え
   let uploaded: { file: File; itemId: string; path: string } | null = null
+  // AI認識と保存で、同じサイトの画像を何度も取得しないための控え（直近の1枚）
+  let siteFile: { url: string; file: File } | null = null
 
   async function removeObject(path: string): Promise<boolean> {
     const { data, error } = await supabase.storage.from(BUCKET).remove([path])
@@ -89,10 +93,39 @@ export function createSupabaseRepo(userId: string): Repo {
     return { removed: true, saved: !added.error }
   }
 
-  async function uploadPhoto(file: File, itemId: string): Promise<string> {
+  async function fetchSiteImage(url: string): Promise<File> {
+    if (siteFile?.url === url) return siteFile.file
+    const { data, error } = await supabase.functions.invoke('import-url', {
+      body: { image_url: url },
+    })
+    // 画像は application/octet-stream で届き、invoke が Blob にする
+    if (error || typeof data?.arrayBuffer !== 'function') {
+      throw new Error(await siteImageErrorMessage(error))
+    }
+    const file = new File([await (data as Blob).arrayBuffer()], 'site-image')
+    siteFile = { url, file }
+    return file
+  }
+
+  /** サイトの画像を取得し、保存できる形にする。取得や変換ができなければ null */
+  async function prepareSiteImage(url: string) {
+    try {
+      const file = await fetchSiteImage(url)
+      return { file, jpeg: await toUploadJpeg(file) }
+    } catch {
+      return null
+    }
+  }
+
+  async function uploadImage(
+    file: File,
+    itemId: string,
+    source: ImageSource,
+    jpeg?: Blob,
+  ): Promise<string> {
     if (uploaded?.file === file && uploaded.itemId === itemId) return uploaded.path
-    const blob = await toUploadJpeg(file)
-    const path = `${userId}/${itemId}/${Date.now()}.jpg`
+    const blob = jpeg ?? (await toUploadJpeg(file))
+    const path = `${userId}/${itemId}/${imageFileName(source)}`
     const { error } = await supabase.storage
       .from(BUCKET)
       .upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' })
@@ -174,11 +207,16 @@ export function createSupabaseRepo(userId: string): Repo {
       if (error) throw error
     },
 
-    async saveItem({ id, previous, fields, brandName, photo, removePhoto, aiTags }) {
+    async saveItem({ id, previous, fields, brandName, photo, siteImage, removePhoto, aiTags }) {
       const brand_id = await resolveBrand(brandName)
       const oldPath = previous?.image_path ?? null
-      const newPath = photo ? await uploadPhoto(photo, id) : null
-      const values = { ...fields, brand_id, image_path: newPath ?? (removePhoto ? null : oldPath) }
+      const site = siteImage ? await prepareSiteImage(siteImage) : null
+      let newPath: string | null = null
+      if (site) newPath = await uploadImage(site.file, id, 'site', site.jpeg)
+      else if (photo) newPath = await uploadImage(photo, id, 'mine')
+      // サイトの画像を取り込めなかったときは image_path を空にし、image_url の画像を表示させる
+      const keepOld = !removePhoto && !siteImage
+      const values = { ...fields, brand_id, image_path: newPath ?? (keepOld ? oldPath : null) }
 
       const table = supabase.from('closet_items')
       // 新規は upsert。応答だけ失われた保存を再送しても重複エラーにならない
@@ -206,6 +244,11 @@ export function createSupabaseRepo(userId: string): Repo {
       uploaded = null
 
       const problems: string[] = []
+      if (siteImage && !site) {
+        problems.push(
+          'サイトの画像は取り込めなかったため、元のサイトから直接表示します。元が消えると表示されなくなります。',
+        )
+      }
       if (oldPath && oldPath !== values.image_path && !(await removeObject(oldPath))) {
         problems.push('以前の写真ファイルは削除できませんでした。')
       }
@@ -363,6 +406,16 @@ export function createSupabaseRepo(userId: string): Repo {
       return product
     },
 
+    fetchSiteImage,
+
+    async fetchStoredImage(path) {
+      const { publicUrl } = supabase.storage.from(BUCKET).getPublicUrl(path).data
+      // <img> が残したキャッシュは CORS の確認に通らないことがあるため、使わない
+      const res = await fetch(publicUrl, { cache: 'no-store' })
+      if (!res.ok) throw new Error('保存済みの画像を取得できませんでした。')
+      return new File([await res.arrayBuffer()], 'stored.jpg')
+    },
+
     async recognizeItem(photo) {
       const blob = await toUploadJpeg(photo)
       const { data, error } = await supabase.functions.invoke('recognize-item', {
@@ -372,6 +425,16 @@ export function createSupabaseRepo(userId: string): Repo {
       const result = parseRecognition(data)
       if (!result) throw new Error(await recognizeErrorMessage(null))
       return result
+    },
+
+    async findProducts(result) {
+      const { data, error } = await supabase.functions.invoke('find-product', {
+        body: { query: toProductQuery(result) },
+      })
+      if (error) throw new Error(await productsErrorMessage(error))
+      const found = parseProducts(data)
+      if (!found) throw new Error(await productsErrorMessage(null))
+      return found
     },
 
     async loadSharing() {

@@ -691,19 +691,59 @@ h3 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-.photo-row {
-  display: grid;
-  grid-template-columns: 124px minmax(0, 1fr);
-  gap: 16px;
-}
-.photo-empty {
-  color: var(--sub);
-  font-size: 12px;
-}
-.photo-actions {
+.image-picker {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.image-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.image-choice {
+  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+/* 画像に隠れないよう、枠は上に重ねて描く */
+.image-choice[aria-pressed='true'] .item-image::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+}
+.image-badge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 2px 9px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+}
+.image-label {
+  display: block;
+  margin-top: 6px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.image-choice[aria-pressed='true'] .image-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+.image-empty {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--sub);
+  font-size: 12px;
+}
+.image-remove {
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  font-size: 12px;
 }
 .file-button {
   position: relative;
@@ -764,6 +804,72 @@ h3 {
 }
 .recognition-search {
   gap: 14px;
+}
+.finder,
+.candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.candidates li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  border: 1px solid var(--line);
+}
+.candidate {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 80px;
+  padding: 8px;
+  text-align: left;
+}
+.candidate[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.candidate-image {
+  width: 64px;
+  height: 64px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.candidate-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.candidate-text {
+  min-width: 0;
+}
+.candidate-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.45;
+}
+.candidate-picked {
+  display: block;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.candidate-link {
+  display: grid;
+  place-items: center;
+  border-left: 1px solid var(--line);
+  color: var(--sub);
+  font-size: 12px;
+}
+/* 隔離しているため中の高さは測れない。横に流れる1行の帯に合わせ、あふれたら枠の中でスクロールする */
+.search-suggestions {
+  display: block;
+  width: 100%;
+  height: 64px;
+  border: 0;
 }
 .search-links {
   display: grid;

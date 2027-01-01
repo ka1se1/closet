@@ -11,7 +11,8 @@ const b64 = (v: object) => btoa(JSON.stringify(v)).replace(/=/g, '')
 const TOKEN = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: USER.id, exp: 4102444800 })}.c2ln`
 
 type Call = { method: string; path: string; body: unknown }
-type Handler = (call: Call) => { status?: number; body: unknown } | undefined
+/** binary なら、JSON にせず application/octet-stream で返す */
+type Handler = (call: Call) => { status?: number; body: unknown; binary?: boolean } | undefined
 
 let root: Root
 let calls: Call[]
@@ -38,10 +39,10 @@ beforeEach(() => {
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
     }
     calls.push(call)
-    const { status = 200, body } = handler(call) ?? { body: [] }
-    return new Response(JSON.stringify(body), {
+    const { status = 200, body, binary = false } = handler(call) ?? { body: [] }
+    return new Response(binary ? String(body) : JSON.stringify(body), {
       status,
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': binary ? 'application/octet-stream' : 'application/json' },
     })
   })
 })
@@ -402,6 +403,109 @@ it('URL取り込み: 空いている項目だけを埋め、失敗したら手�
   const values = [...document.querySelectorAll('input')].map((i) => i.value)
   expect(values).toEqual(expect.arrayContaining(['自分で付けた名前', 'ACME', '1980', 'SHOP']))
   expect(values).not.toContain('商品名')
+  expect(values).toContain('https://shop.jp/1.jpg')
+  expect(pageText()).toContain('画像は「サイトの画像」に入れました')
+  expect(pressed('サイトの画像')).toBe('true')
+})
+
+const pressed = (label: string) =>
+  document.querySelector(`[aria-label="${label}をメインにする"]`)?.getAttribute('aria-pressed')
+
+async function choosePhoto() {
+  const input = document.querySelector<HTMLInputElement>('input[type=file]')!
+  Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.png')], configurable: true })
+  await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+}
+
+it('画像の選択: サイトの画像をメインにすると、認識も保存もその画像になる', async () => {
+  signIn()
+  handler = ({ method, path, body }) => {
+    if (path === '/functions/v1/import-url') return { body: 'image-bytes', binary: true }
+    if (path === '/functions/v1/recognize-item') {
+      return { body: { recognition: { name: 'AIの名前', tags: [{ tag: '無地', confidence: 0.9 }] } } }
+    }
+    if (path.startsWith('/storage/')) return { body: { Key: 'x', path: 'x', Id: 'x' } }
+    if (path === '/rest/v1/closet_items' && method === 'POST') {
+      return { status: 201, body: { ...(body as object), wear_count: 0, brands: null, item_tags: [] } }
+    }
+    return undefined
+  }
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await fill('名前', 'テストシャツ')
+  await fill('カテゴリ', 'tops')
+  await choosePhoto()
+  await fill('画像URL', 'https://shop.jp/1.jpg')
+  // 後から足しても、先に選んだほうがメインのまま
+  expect([pressed('自分の写真'), pressed('サイトの画像')]).toEqual(['true', 'false'])
+
+  await click('サイトの画像をメインにする')
+  expect([pressed('自分の写真'), pressed('サイトの画像')]).toEqual(['false', 'true'])
+  await click('AIで認識（サイトの画像）')
+  await waitForText('AIの認識結果')
+  // メインを変えると、前の画像の認識結果は消える
+  await click('自分の写真をメインにする')
+  expect(pageText()).not.toContain('AIの認識結果')
+  await click('サイトの画像をメインにする')
+
+  await click('保存する')
+  await waitForText('着用回数')
+  // 認識のときに取得した画像を、保存でも使う
+  const fetched = calls.filter((c) => c.path === '/functions/v1/import-url')
+  expect(fetched.map((c) => c.body)).toEqual([{ image_url: 'https://shop.jp/1.jpg' }])
+  const uploads = calls.filter((c) => c.method === 'POST' && c.path.startsWith('/storage/'))
+  expect(uploads).toHaveLength(1)
+  expect(calls.find((c) => c.method === 'POST' && c.path === '/rest/v1/closet_items')?.body).toMatchObject({
+    image_url: 'https://shop.jp/1.jpg',
+    image_path: uploads[0].path.replace('/storage/v1/object/item/', ''),
+  })
+  expect(uploads[0].path).toMatch(/-site\.jpg$/)
+  expect(calls.some((c) => c.path === '/rest/v1/item_tags')).toBe(false)
+})
+
+it('画像の選択: サイトの画像を取り込めなくても保存し、直接表示すると知らせる', async () => {
+  signIn()
+  const row = {
+    id: 'i1', user_id: USER.id, name: 'シャツ', category: 'tops', wear_count: 0,
+    formality: null, temp_min: null, temp_max: null, purchase_price: null,
+    image_path: `${USER.id}/i1/1.jpg`, image_url: 'https://shop.jp/1.jpg', brands: null, item_tags: [],
+  }
+  handler = ({ method, path, body }) => {
+    if (path === '/functions/v1/import-url') {
+      return { status: 422, body: { error: { code: 'refused', message: '断られました。' } } }
+    }
+    if (path.startsWith('/storage/')) return { body: [{ name: 'x' }] }
+    if (path === '/rest/v1/closet_items') {
+      return { body: method === 'PATCH' ? { ...row, ...(body as object) } : [row] }
+    }
+    return undefined
+  }
+  await open('#/item/i1/edit')
+  await waitForText('自分の写真（保存済み）')
+  expect(pressed('自分の写真（保存済み）')).toBe('true')
+  await click('サイトの画像をメインにする')
+  expect(pageText()).toContain('保存済みの自分の写真は削除され')
+  await click('保存する')
+  await waitForText('取り込めなかったため')
+  expect(calls.find((c) => c.method === 'PATCH')?.body).toMatchObject({
+    image_path: null,
+    image_url: 'https://shop.jp/1.jpg',
+  })
+  expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/storage/'))).toBe(false)
+})
+
+it('デモ: 2つの画像候補が並び、切り替えと取り外しを試せる', async () => {
+  await open('#/demo/item/demo-2/edit')
+  await waitForText('自分の写真（保存済み）')
+  expect(pressed('サイトの画像')).toBe('false')
+  await click('サイトの画像をメインにする')
+  expect(pageText()).toContain('AIで認識（サイトの画像）')
+  await click('サイトの画像を外す')
+  expect(pressed('自分の写真（保存済み）')).toBe('true')
+  expect(pressed('サイトの画像')).toBeUndefined()
+  await click('保存する')
+  await waitForText('デモでは保存できません')
+  expect(calls).toEqual([])
 })
 
 const inputValues = () =>
@@ -447,18 +551,18 @@ it('AI認識: 写真から空いている項目を埋め、商品ページで名
   }
   await open('#/new')
   await waitForText('Gemini APIに送信されます')
-  const button = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'AIで認識')!
+  const button = () => [...document.querySelectorAll('button')].find((b) => b.textContent?.startsWith('AIで認識'))!
   expect(button().disabled).toBe(true)
   const input = document.querySelector<HTMLInputElement>('input[type=file]')!
   Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.png')] })
   await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
   expect(button().disabled).toBe(false)
 
-  await click('AIで認識')
+  await click('AIで認識（自分の写真）')
   await waitForText('まだ設定されていません')
   configured = true
   await fill('素材', 'リネン')
-  await click('AIで認識')
+  await click('AIで認識（自分の写真）')
   await waitForText('AIの認識結果')
   expect(calls.findLast((c) => c.path === '/functions/v1/recognize-item')!.body).toEqual({
     image: { mime_type: 'image/jpeg', data: btoa('jpeg') },
@@ -498,6 +602,156 @@ it('デモ: 写真を選ばなくても、見本と分かる形でAI認識を試
   await click('AIで認識')
   await waitForText('実際にAIが認識したものではありません')
   expect(inputValues()).toEqual(expect.arrayContaining(['shoes', 'スエード', 'adidas']))
+  expect(calls).toEqual([])
+})
+
+const FIND = '/functions/v1/find-product'
+const RECOGNIZED = {
+  name: 'AIの名前', category: 'shoes', brand: 'AI BRAND', tags: [{ tag: 'ローカット', confidence: 0.9 }],
+  search_keywords: ['グレー スニーカー'],
+}
+
+it('商品候補: 押したときだけ探し、選んだ候補の写真と情報が入る。選び直すと入れ替わる', async () => {
+  signIn()
+  handler = ({ path, body }) => {
+    if (path === '/functions/v1/recognize-item') return { body: { recognition: RECOGNIZED } }
+    if (path === FIND) {
+      return {
+        body: {
+          candidates: [
+            { title: '候補A', url: 'https://a.jp/1', shop: 'A店', price: 9999 },
+            { title: '候補B', url: 'https://b.jp/1', shop: null, price: 2000 },
+            { title: '候補C', url: 'https://c.jp/1', shop: 'C店', price: null },
+          ],
+          search_suggestions: ['<b id="chip">関連</b>'],
+        },
+      }
+    }
+    if (path === '/functions/v1/import-url') {
+      const { url } = body as { url: string }
+      if (url === 'https://a.jp/1') {
+        return {
+          body: {
+            product: {
+              url, name: '商品A', brand: 'ACME', price: 1980, currency: 'JPY', site_name: 'A店',
+              image_url: 'https://a.jp/1.jpg',
+            },
+          },
+        }
+      }
+      if (url === 'https://b.jp/1') {
+        return { body: { product: { url, name: '商品B', brand: 'BETA', image_url: 'https://b.jp/1.jpg' } } }
+      }
+      return { status: 422, body: { error: { code: 'refused', message: '断られました。' } } }
+    }
+    return undefined
+  }
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await choosePhoto()
+  await click('AIで認識（自分の写真）')
+  await waitForText('AIの認識結果')
+  expect(calls.some((c) => c.path === FIND)).toBe(false) // 自動では探さない
+
+  await click('商品候補を探す')
+  await waitForText('3件の候補があります')
+  await waitForText('ページを読み取れませんでした')
+  await waitForText('商品A')
+  await waitForText('商品B')
+  expect(calls.find((c) => c.path === FIND)!.body).toEqual({
+    query: {
+      name: 'AIの名前', brand: 'AI BRAND', category: 'shoes', pattern: null, material: null, colors: [],
+      tags: ['ローカット'], search_keywords: ['グレー スニーカー'],
+    },
+  })
+  expect(pageText()).toContain('A店・¥1,980')
+  expect(pageText()).toContain('b.jp・¥2,000（検索時の情報）')
+  expect(document.querySelector('.candidate-image img')?.getAttribute('src')).toBe('https://a.jp/1.jpg')
+  // Search Suggestions は、スクリプトも同一オリジンも許可しない枠の中にだけ出す
+  const frames = document.querySelectorAll<HTMLIFrameElement>('iframe.search-suggestions')
+  expect(frames).toHaveLength(1)
+  expect(frames[0].getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox')
+  expect(frames[0].getAttribute('srcdoc')).toContain('<b id="chip">関連</b>')
+  expect(document.querySelector('#chip')).toBeNull()
+  // 正解がないときの逃げ道は残る
+  expect(document.querySelectorAll('.search-links a')).toHaveLength(3)
+
+  // 読み取れない候補を選んでも、ほかの候補を選べる
+  await click('「候補C」（C店）を選ぶ')
+  await waitForText('この候補は取り込めませんでした')
+  expect(inputValues()).toContain('AIの名前')
+
+  await click('「商品A」（A店）を選ぶ')
+  await waitForText('取り込みました')
+  expect(pageText()).not.toContain('この候補は取り込めませんでした')
+  expect(inputValues()).toEqual(
+    expect.arrayContaining(['商品A', 'ACME', '1980', 'A店', 'https://a.jp/1', 'https://a.jp/1.jpg']),
+  )
+  // サイトの画像は候補に入るだけで、メインは自分の写真のまま。認識結果と候補も残る
+  expect([pressed('自分の写真'), pressed('サイトの画像')]).toEqual(['true', 'false'])
+  expect(pageText()).toContain('タップすると切り替わります')
+
+  // 選び直したら、前の候補の価格や購入場所を残さない
+  await click('「商品B」（b.jp）を選ぶ')
+  await waitFor(() => expect(inputValues()).toContain('商品B'))
+  const values = inputValues()
+  expect(values).toEqual(expect.arrayContaining(['BETA', 'https://b.jp/1', 'https://b.jp/1.jpg']))
+  for (const old of ['商品A', 'ACME', '1980', 'A店']) expect(values).not.toContain(old)
+  // 一覧で読み取った分を使い回す。読み取れなかったCだけ、選んだときに取り直す
+  const fetched = calls.filter((c) => c.path === '/functions/v1/import-url').map((c) => c.body)
+  expect(fetched).toEqual(['a', 'b', 'c', 'c'].map((h) => ({ url: `https://${h}.jp/1` })))
+
+  // メインの画像が変わると、認識結果と一緒に候補も捨てる
+  await click('サイトの画像をメインにする')
+  expect(document.querySelector('.candidates')).toBeNull()
+  expect(document.querySelector('.search-suggestions')).toBeNull()
+})
+
+it('商品候補: 上限・候補なし・全滅のそれぞれで、理由とほかの探し方を示す', async () => {
+  signIn()
+  let found: { status?: number; body: unknown } = {
+    status: 429,
+    body: { error: { code: 'rate_limited', message: '合わせて1日20回までです。' } },
+  }
+  handler = ({ path }) => {
+    if (path === '/functions/v1/recognize-item') return { body: { recognition: RECOGNIZED } }
+    if (path === FIND) return found
+    if (path === '/functions/v1/import-url') {
+      return { status: 422, body: { error: { code: 'refused', message: '断られました。' } } }
+    }
+    return undefined
+  }
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await choosePhoto()
+  await click('AIで認識（自分の写真）')
+  await waitForText('AIの認識結果')
+  await click('商品候補を探す')
+  await waitForText('合わせて1日20回までです。下のリンクから')
+  found = { body: { candidates: [], search_suggestions: ['<b>関連</b>'] } }
+  await click('商品候補を探す')
+  await waitForText('候補は見つかりませんでした')
+  expect(document.querySelectorAll('.search-suggestions')).toHaveLength(1)
+  found = { body: { candidates: [{ title: '候補', url: 'https://a.jp/1', shop: null, price: null }] } }
+  await click('候補を探し直す')
+  await waitForText('どの候補もページを読み取れませんでした。断られました。')
+  expect(document.querySelector('.search-suggestions')).toBeNull() // 前の検索の分は残さない
+  expect(document.querySelectorAll('.search-links a')).toHaveLength(3)
+})
+
+it('デモ: 見本の候補を選ぶと、通信せずにサイトの画像が入る', async () => {
+  await open('#/demo/new')
+  await waitForText('見本の結果を入れます')
+  await click('AIで認識')
+  await waitForText('認識結果の見本')
+  await click('商品候補を探す')
+  await waitForText('2件の候補があります')
+  expect(document.querySelector('iframe')).toBeNull()
+  await click('「サンバ OG グレー（見本）」（見本ストアA）を選ぶ')
+  await waitFor(() => expect(pressed('サイトの画像')).toBe('true'))
+  expect(inputValues()).toEqual(
+    expect.arrayContaining(['サンバ OG グレー（見本）', '15400', 'https://shop-a.example/products/samba-og-grey']),
+  )
   expect(calls).toEqual([])
 })
 

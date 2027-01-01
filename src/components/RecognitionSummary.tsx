@@ -1,14 +1,19 @@
+import { canFindProducts } from '../lib/products'
 import { buildSearchLinks, type FillRow, type RecognitionResult } from '../lib/recognize'
+import type { ImportedProduct } from '../lib/types'
+import { ProductFinder } from './ProductFinder'
 
-/** AIの認識結果と、商品ページを探すリンク */
+/** AIの認識結果と、商品ページの候補・探すためのリンク */
 export function RecognitionSummary({
   result,
   rows,
   demo,
+  onPickProduct,
 }: {
   result: RecognitionResult
   rows: FillRow[]
   demo: boolean
+  onPickProduct: (url: string, product: ImportedProduct) => void
 }) {
   const searches = buildSearchLinks(result.search_keywords)
   const filled = rows.filter((r) => r.filled).length
@@ -41,9 +46,15 @@ export function RecognitionSummary({
           {result.tags.map((t) => t.tag).join('・')}
         </p>
       )}
-      {searches.length > 0 && (
+      {canFindProducts(result) && (
         <>
           <h3>商品ページを探す</h3>
+          <ProductFinder result={result} onPick={onPickProduct} />
+        </>
+      )}
+      {searches.length > 0 && (
+        <>
+          <p>候補に正しい商品がなければ、検索語から自分で探せます。</p>
           <ul className="recognition-search">
             {searches.map(({ keyword, links }) => (
               <li key={keyword}>

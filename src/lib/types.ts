@@ -1,4 +1,5 @@
 import type { Database } from './database.types'
+import type { FoundProducts } from './products'
 import type { AiTag, RecognitionResult } from './recognize'
 
 // image_path は 0002、wear_logs.item_id は 0003 マイグレーションで追加される列。
@@ -61,7 +62,12 @@ export type SaveItemInput = {
   brandName: string
   /** 新しい写真。null なら写真は変更しない */
   photo: File | null
-  /** 保存済みの写真を外す */
+  /**
+   * 新しくメインにするサイトの画像のURL。Storage に取り込み、保存済みの写真と置き換える。
+   * 取り込めなければ警告を返し、image_url の画像が直接表示される形で保存する
+   */
+  siteImage: string | null
+  /** 保存済みの画像を外す */
   removePhoto: boolean
   /** AIが付けたタグ。渡すと以前のAIタグと入れ替える。省略すればタグは変えない */
   aiTags?: AiTag[]
@@ -172,8 +178,14 @@ export interface Repo {
   saveOutfit(input: SaveOutfitInput): Promise<Outfit>
   deleteOutfit(id: string): Promise<void>
   importUrl(url: string): Promise<ImportedProduct>
+  /** サイトの画像を取得する。CORS に阻まれないよう、Edge Function を通す */
+  fetchSiteImage(url: string): Promise<File>
+  /** Storage に保存済みの画像を取得する */
+  fetchStoredImage(path: string): Promise<File>
   /** 写真から服の特徴を読み取る。デモでは写真を使わず、見本を返す */
   recognizeItem(photo: File): Promise<RecognitionResult>
+  /** 認識結果から商品ページの候補を探す。1日の回数を1回分使う。デモでは見本を返す */
+  findProducts(result: RecognitionResult): Promise<FoundProducts>
   /** 共有は別の画面でだけ使うので、load には含めない（0005 の適用前でもアプリは開く） */
   loadSharing(): Promise<Sharing>
   createInvite(): Promise<Invite>

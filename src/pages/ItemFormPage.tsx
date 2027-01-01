@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { CloseIcon } from '../components/icons'
-import { ItemImage } from '../components/ItemImage'
+import { ImageChoices } from '../components/ImageChoices'
 import { ColorDot, Field, SelectWithCurrent, SubHeader } from '../components/parts'
 import { RecognitionSummary } from '../components/RecognitionSummary'
 import { COMMON_COLORS, parseColors, resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
 import { safeHttpUrl } from '../lib/format'
 import { priceInYen } from '../lib/importUrl'
+import {
+  chooseMain,
+  initialImages,
+  removeMine,
+  removeSite,
+  sameMain,
+  setPhoto,
+  setSiteUrl,
+  storedSitePath,
+  toSaveImages,
+  type ItemImages,
+} from '../lib/itemImages'
 import { categoryLabel, categoryList, FORMALITY, formalityLabel, SEASONS } from '../lib/labels'
 import {
   buildLensUrl,
@@ -15,7 +27,7 @@ import {
   type RecognitionResult,
 } from '../lib/recognize'
 import { replaceRoute } from '../lib/router'
-import type { ClosetItem, ItemFields } from '../lib/types'
+import type { ClosetItem, ImportedProduct, ItemFields } from '../lib/types'
 import { useHref, useStore } from '../store'
 import { useAction } from '../useAction'
 
@@ -37,10 +49,11 @@ function initialValues(item: ClosetItem | null) {
     purchase_date: text(item?.purchase_date),
     purchase_place: text(item?.purchase_place),
     original_url: text(item?.original_url),
-    image_url: text(item?.image_url),
   }
 }
 type Values = ReturnType<typeof initialValues>
+/** 商品ページの内容を入れる先 */
+type ProductKey = 'name' | 'purchase_price' | 'purchase_place' | 'brand' | 'siteUrl'
 
 function toInteger(label: string, value: string): number | null {
   if (!value.trim()) return null
@@ -55,7 +68,7 @@ function toUrl(label: string, value: string): string | null {
   return value.trim()
 }
 
-function toFields(v: Values, colors: string[], season: string[]): ItemFields {
+function toFields(v: Values, colors: string[], season: string[], imageUrl: string): ItemFields {
   if (!v.name.trim()) throw new Error('名前を入力してください。')
   if (!v.category) throw new Error('カテゴリを選んでください。')
   const temp_min = toInteger('気温の下限', v.temp_min)
@@ -82,7 +95,7 @@ function toFields(v: Values, colors: string[], season: string[]): ItemFields {
     purchase_date: orNull(v.purchase_date),
     purchase_place: orNull(v.purchase_place),
     original_url: toUrl('商品ページURL', v.original_url),
-    image_url: toUrl('画像URL', v.image_url),
+    image_url: toUrl('画像URL', imageUrl),
   }
 }
 
@@ -96,11 +109,11 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const [season, setSeason] = useState(item?.season ?? [])
   const [brand, setBrand] = useState(item?.brand_name ?? '')
   const [newBrand, setNewBrand] = useState('')
-  const [photo, setPhoto] = useState<{ file: File; preview: string } | null>(null)
-  const [removePhoto, setRemovePhoto] = useState(false)
+  const [images, setImages] = useState(() => initialImages(item))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const { photo } = images
   useEffect(() => {
     if (!photo) return
     return () => URL.revokeObjectURL(photo.preview)
@@ -131,34 +144,54 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const [recognized, setRecognized] = useState<{
     result: RecognitionResult
     rows: FillRow[]
+    serial: number
   } | null>(null)
 
-  // 通信を待っている間の入力や写真の変更を、結果が届いた時点で見るための控え
+  // 通信を待っている間の入力や画像の変更を、結果が届いた時点で見るための控え
   const brandName = brand === NEW_BRAND ? newBrand : brand
-  const latest = useRef({ values, colors, season, brandName, photo })
+  const latest = useRef({ values, colors, season, brandName, images })
   useEffect(() => {
-    latest.current = { values, colors, season, brandName, photo }
+    latest.current = { values, colors, season, brandName, images }
   })
 
   // AIが入れた名前とブランド。商品ページのほうが確かなので、本人が直していなければ置き換えてよい
   const aiGuess = useRef<{ name?: string; brand?: string }>({})
 
-  /** 写真を変えたら、前の写真の認識結果（保存するタグを含む）は捨てる */
-  function changePhoto(next: typeof photo) {
-    setPhoto(next)
-    setRecognized(null)
-    recognizing.clear()
+  /** 画像の候補を変える。メインの画像が変わったら、前の認識結果（保存するタグを含む）は捨てる */
+  function changeImages(change: (s: ItemImages) => ItemImages) {
+    const before = latest.current.images
+    const next = change(before)
+    latest.current.images = next
+    setImages(next)
+    if (!sameMain(before, next)) {
+      setRecognized(null)
+      recognizing.clear()
+    }
+    return next
   }
 
-  /** 写真をAIで読み取り、空いている項目へ入れる。保存はしない */
+  /** メインの画像を、AIに渡せるファイルにする */
+  async function loadMainImage(): Promise<File> {
+    if (repo.demo) return new File([], 'demo.jpg') // デモの認識は画像を見ない
+    if (images.main === 'mine') return photo?.file ?? repo.fetchStoredImage(images.storedPhoto!)
+    if (images.main === null) throw new Error('先に画像を選んでください。')
+    const path = storedSitePath(images)
+    return path ? repo.fetchStoredImage(path) : repo.fetchSiteImage(images.siteUrl.trim())
+  }
+
+  /** メインの画像をAIで読み取り、空いている項目へ入れる。保存はしない */
   function recognize() {
     return recognizing.run(async () => {
-      if (!photo && !repo.demo) throw new Error('先に写真を選んでください。')
-      const result = await repo.recognizeItem(photo?.file ?? new File([], 'demo.jpg'))
-      const now = latest.current
-      if (now.photo !== photo) {
-        throw new Error('認識中に写真が変わりました。もう一度「AIで認識」を押してください。')
+      const changed = () => {
+        if (!sameMain(latest.current.images, images)) {
+          throw new Error('認識中にメインの画像が変わりました。もう一度「AIで認識」を押してください。')
+        }
       }
+      const file = await loadMainImage()
+      changed() // 使わない画像を送って、1日の回数を減らさない
+      const result = await repo.recognizeItem(file)
+      changed()
+      const now = latest.current
       const { next, rows } = fillFromRecognition(
         { ...now.values, colors: now.colors, season: now.season, brand: now.brandName },
         result,
@@ -169,81 +202,137 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       setSeason(next.season)
       if (name !== now.values.name) aiGuess.current.name = name
       if (next.brand !== now.brandName) aiGuess.current.brand = chooseBrand(next.brand)
-      setRecognized({ result, rows })
+      setRecognized((prev) => ({ result, rows, serial: (prev?.serial ?? 0) + 1 }))
     })
   }
 
   const importing = useAction()
   const [imported, setImported] = useState<string | null>(null)
 
+  // 直前に選んだ候補が入れた値と、その前の値。別の候補を選び直したら、いったん元に戻してから
+  // 入れる。選び間違えた商品の名前や価格が、「入力済み」として残らないようにするため
+  const lastPick = useRef<{ [K in ProductKey]?: { value: string; before: string } }>({})
+
   /**
-   * 商品ページを読み取り、フォームへ入れる。すでに入力してある項目は上書きしない。
-   * ただし、AIが推測したままの名前とブランドは置き換える
+   * 商品ページの内容をフォームへ入れる。すでに入力してある項目は上書きしない。
+   * ただし、AIが推測したままの名前とブランドは置き換える。画像は「サイトの画像」の候補に
+   * 入れるだけなので、前のものがあっても差し替える（自分の写真とメインの選択は変わらない）。
+   * pickedUrl は候補から選んだときのURLで、商品ページURL欄にも入れる
    */
+  function applyProduct(product: ImportedProduct, pickedUrl: string | null = null) {
+    const now = latest.current // 待っている間に入力された分も消さないよう、最新の値で判断する
+    const guess = aiGuess.current
+    const undo = pickedUrl === null ? {} : lastPick.current
+    const applied: typeof lastPick.current = {}
+    /** 前に選んだ候補が入れたままの値なら、その前の値。本人が直していれば、いまの値 */
+    const base = (key: ProductKey, current: string) => {
+      const last = undo[key]
+      return last && last.value === current ? last.before : current
+    }
+    const note = (key: ProductKey, before: string, value: string) => {
+      if (value !== before) applied[key] = { value, before }
+    }
+
+    const price = priceInYen(product)
+    const found = {
+      name: text(product.name),
+      purchase_price: text(price),
+      purchase_place: text(product.site_name),
+    }
+    const next: Partial<Values> = pickedUrl === null ? {} : { original_url: pickedUrl }
+    for (const k of ['name', 'purchase_price', 'purchase_place'] as const) {
+      const before = base(k, now.values[k])
+      const replaceable = !before.trim() || (k === 'name' && before === guess.name)
+      const value = found[k] && replaceable ? found[k] : before
+      next[k] = value
+      note(k, before, value)
+    }
+    setValues((v) => ({ ...v, ...next }))
+
+    const brandBefore = base('brand', now.brandName)
+    const replaceable = !brandBefore.trim() || brandBefore === guess.brand
+    let brandNext = product.brand && replaceable ? product.brand : brandBefore
+    if (brandNext !== now.brandName) {
+      if (brandNext) {
+        brandNext = chooseBrand(brandNext)
+      } else {
+        setBrand('')
+        setNewBrand('')
+      }
+    }
+    note('brand', brandBefore, brandNext)
+
+    const siteBefore = base('siteUrl', now.images.siteUrl)
+    const siteNext = product.image_url ?? siteBefore
+    note('siteUrl', siteBefore, siteNext)
+    const { main } = changeImages((s) => setSiteUrl(s, siteNext))
+    if (pickedUrl !== null) lastPick.current = applied
+
+    let imageNote = ''
+    if (product.image_url) {
+      imageNote = '画像は「サイトの画像」に入れました。'
+      if (main === 'mine') {
+        imageNote += 'メインは自分の写真のままです。'
+        if (pickedUrl !== null) imageNote += '上の「サイトの画像」をタップすると切り替わります。'
+      }
+    } else if (pickedUrl !== null) {
+      imageNote = 'このページの画像は見つかりませんでした。'
+    }
+    const names: [unknown, string][] = [
+      [product.name, '名前'],
+      [product.brand, 'ブランド'],
+      [price, '価格'],
+      [product.site_name, '購入場所'],
+    ]
+    const labels = names.filter(([v]) => v !== null).map(([, label]) => label)
+    const foreign =
+      product.price !== null && price === null
+        ? `価格は円ではない（${product.currency}）ため、入れていません。`
+        : ''
+    const filled =
+      labels.length > 0 ? `${labels.join('・')}を読み取り、空いている項目に入れました。` : ''
+    setImported(`${filled}${imageNote}${foreign}内容を確認し、カテゴリを選んで保存してください。`)
+  }
+
+  /** 「商品ページURL」欄のページを読み取る */
   function importPage() {
     setImported(null)
     return importing.run(async () => {
       const url = toUrl('商品ページURL', values.original_url)
       if (!url) throw new Error('商品ページのURLを入力してください。')
-      const product = await repo.importUrl(url)
-      const price = priceInYen(product)
-      const found: Partial<Values> = {
-        name: text(product.name),
-        image_url: text(product.image_url),
-        purchase_price: text(price),
-        purchase_place: text(product.site_name),
-      }
-      const keys = (Object.keys(found) as (keyof Values)[]).filter((k) => found[k])
-      // 待っている間に入力された分も消さないよう、最新の値に対して判断する
-      const guess = { ...aiGuess.current }
-      setValues((v) => {
-        const next = { ...v }
-        for (const k of keys) {
-          if (!next[k].trim() || (k === 'name' && next[k] === guess.name)) next[k] = found[k]!
-        }
-        return next
-      })
-      const brandNow = latest.current.brandName
-      if (product.brand && (!brandNow.trim() || brandNow === guess.brand)) {
-        chooseBrand(product.brand)
-      }
-      const names: [unknown, string][] = [
-        [product.name, '名前'],
-        [product.brand, 'ブランド'],
-        [product.image_url, '画像'],
-        [price, '価格'],
-        [product.site_name, '購入場所'],
-      ]
-      const labels = names.filter(([v]) => v !== null).map(([, label]) => label)
-      const foreign =
-        product.price !== null && price === null
-          ? `価格は円ではない（${product.currency}）ため、入れていません。`
-          : ''
-      setImported(
-        `${labels.join('・')}を読み取り、空いている項目に入れました。${foreign}内容を確認し、カテゴリを選んで保存してください。`,
-      )
+      applyProduct(await repo.importUrl(url))
     })
   }
 
-  const hasStoredPhoto = Boolean(item?.image_path) && !removePhoto
-  const cancelHref = item ? link(`/item/${item.id}`) : link('/')
-
-  // 入力中の画像URLもその場で確認できるよう、仮のアイテムで描く
-  const previewItem: ClosetItem | null = item && {
-    ...item,
-    category: values.category,
-    colors,
-    image_path: hasStoredPhoto ? item.image_path : null,
-    image_url: orNull(values.image_url),
+  /** 選ばれた商品候補を入れる。ページの読み取りは、候補の一覧で済んでいる */
+  function pickProduct(url: string, product: ImportedProduct) {
+    importing.clear()
+    applyProduct(product, url)
   }
 
+  const cancelHref = item ? link(`/item/${item.id}`) : link('/')
+  const mainLabel =
+    images.main === 'mine' ? '自分の写真' : images.main === 'site' ? 'サイトの画像' : null
+
   // Googleレンズには公開URLのある画像だけを渡せる。選んだばかりの写真にはまだURLがない
-  const publicImage = photo
-    ? null
-    : repo.imageUrl({
-        image_path: previewItem?.image_path ?? null,
-        image_url: orNull(values.image_url),
-      })
+  const publicImage =
+    images.main === 'site'
+      ? repo.imageUrl({ image_path: storedSitePath(images), image_url: images.siteUrl })
+      : photo
+        ? null
+        : repo.imageUrl({ image_path: images.storedPhoto, image_url: null })
+
+  /** 選ばなかった写真がどうなるかを、保存の前に知らせる */
+  const choiceHint = () => {
+    if (images.main !== 'site') {
+      return '画像が2つあるときは、タップしたほうがメインになります。'
+    }
+    if (images.storedPhoto) {
+      return '保存すると、保存済みの自分の写真は削除され、サイトの画像に置き換わります。'
+    }
+    if (photo) return 'メインに選んでいない自分の写真は、保存されません。'
+    return '自分の写真を追加しても、選び直すまでメインは変わりません。'
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -251,7 +340,12 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     let fields: ItemFields
     try {
       // 確定前の色入力も取りこぼさない
-      fields = toFields(values, parseColors([...colors, colorDraft].join(',')), season)
+      fields = toFields(
+        values,
+        parseColors([...colors, colorDraft].join(',')),
+        season,
+        images.siteUrl,
+      )
     } catch (err) {
       setError(errorMessage(err))
       return
@@ -263,8 +357,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
         previous: item,
         fields,
         brandName,
-        photo: photo?.file ?? null,
-        removePhoto,
+        ...toSaveImages(images),
         aiTags: recognized?.result.tags,
       })
       replaceRoute(link(`/item/${saved.id}`))
@@ -283,73 +376,64 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
             結果を下の各項目へ流し込む */}
         <section>
           <h2>写真と商品ページ</h2>
-          <div className="photo-row">
-            <div className="photo-preview">
-              {photo ? (
-                <div className="item-image">
-                  <img src={photo.preview} alt="選択した写真" />
-                </div>
-              ) : previewItem ? (
-                <ItemImage item={previewItem} />
-              ) : safeHttpUrl(values.image_url) ? (
-                <div className="item-image">
-                  <img
-                    key={values.image_url}
-                    src={safeHttpUrl(values.image_url)!}
-                    alt="商品画像（読み込めない場合は写真を選んでください）"
-                    referrerPolicy="no-referrer"
-                  />
-                </div>
-              ) : (
-                <div className="item-image photo-empty">未選択</div>
-              )}
-            </div>
-            <div className="photo-actions">
-              <label className="button button-outline file-button">
-                写真を選ぶ
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0]
-                    if (file) changePhoto({ file, preview: URL.createObjectURL(file) })
-                    e.target.value = ''
-                  }}
-                />
-              </label>
-              {(photo || hasStoredPhoto) && (
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  onClick={() => (photo ? changePhoto(null) : setRemovePhoto(true))}
-                >
-                  {photo ? '選択を取り消す' : '写真を外す'}
-                </button>
-              )}
-              <p className="hint">長辺1200pxに縮小し、位置情報などは取り除いて保存します。</p>
-            </div>
+          <div className="image-picker">
+            <ImageChoices
+              images={images}
+              look={{ name: values.name, category: values.category, colors }}
+              onChoose={(source) => changeImages((s) => chooseMain(s, source))}
+              onRemove={(source) => changeImages(source === 'mine' ? removeMine : removeSite)}
+            />
+            <p className="hint">{choiceHint()}</p>
+            <label className="button button-outline file-button">
+              写真を選ぶ
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) {
+                    const preview = URL.createObjectURL(file)
+                    changeImages((s) => setPhoto(s, { file, preview }))
+                  }
+                  e.target.value = ''
+                }}
+              />
+            </label>
+            <p className="hint">
+              メインの画像を、長辺1200pxに縮小し、位置情報などは取り除いて保存します。
+            </p>
           </div>
 
           <div className="recognize">
             <button
               type="button"
               className="button button-accent button-full"
-              disabled={recognizing.busy || (!photo && !repo.demo)}
+              disabled={recognizing.busy || (!mainLabel && !repo.demo)}
               onClick={recognize}
             >
-              {recognizing.busy ? '認識しています…' : 'AIで認識'}
+              {recognizing.busy
+                ? '認識しています…'
+                : `AIで認識${mainLabel ? `（${mainLabel}）` : ''}`}
             </button>
             <p className="hint">
               {repo.demo
-                ? 'デモでは写真を送信せず、見本の結果を入れます。写真を選ばなくても試せます。'
-                : `${photo ? '' : '写真を選ぶと使えます。'}押すと、縮小した写真がGoogleのGemini APIに送信されます。結果は空いている項目に入り、自動では保存されません。`}
+                ? 'デモでは画像を送信せず、見本の結果を入れます。画像を選ばなくても試せます。'
+                : `${mainLabel ? 'メインの画像を読み取ります。' : '画像を選ぶと使えます。'}押すと、縮小した画像がGoogleのGemini APIに送信されます。結果は空いている項目に入り、自動では保存されません。`}
             </p>
             {recognizing.error && (
               <p className="form-error" role="alert">
                 {recognizing.error}
               </p>
             )}
-            {recognized && <RecognitionSummary {...recognized} demo={repo.demo} />}
+            {recognized && (
+              <RecognitionSummary
+                key={recognized.serial} // 認識し直したら、前の結果で探した候補は捨てる
+                result={recognized.result}
+                rows={recognized.rows}
+                demo={repo.demo}
+                onPickProduct={pickProduct}
+              />
+            )}
             {publicImage && (
               <div className="lens">
                 <a
@@ -360,7 +444,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
                 >
                   Googleレンズで探す
                 </a>
-                <p className="hint">写真のURLをGoogleに渡して似た商品を探します。</p>
+                <p className="hint">メインの画像のURLをGoogleに渡して似た商品を探します。</p>
               </div>
             )}
           </div>
@@ -404,8 +488,17 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
               </p>
             )}
           </div>
-          <Field label="画像URL" hint="写真がある場合は、写真が優先して表示されます。">
-            <input type="url" inputMode="url" placeholder="https://" {...bind('image_url')} />
+          <Field label="画像URL" hint="「サイトの画像」に使うURLです。読み取ると自動で入ります。">
+            <input
+              type="url"
+              inputMode="url"
+              placeholder="https://"
+              value={images.siteUrl}
+              onChange={(e) => {
+                const url = e.target.value
+                changeImages((s) => setSiteUrl(s, url))
+              }}
+            />
           </Field>
         </section>
 

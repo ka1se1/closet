@@ -222,3 +222,104 @@ describe('handle', () => {
     expect(await call(undefined, {}, 20)).toMatchObject({ status: 504, code: 'timeout' })
   })
 })
+
+describe('handle（画像の取得）', () => {
+  const BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x80])
+  const image = (type = 'image/jpeg', headers: Record<string, string> = {}) =>
+    new Response(BYTES, { headers: { 'content-type': type, ...headers } })
+
+  function setup(over: Partial<Deps> = {}) {
+    const deps = {
+      fetchPage: vi.fn<Deps['fetchPage']>(async () => image()),
+      resolve: vi.fn<Deps['resolve']>(async () => ['8.8.8.8']),
+      verifyUser: vi.fn<Deps['verifyUser']>(async () => true),
+      ...over,
+    }
+    const call = (image_url: unknown = 'https://img.shop.jp/1.jpg', headers: Record<string, string> = {}, ms?: number) =>
+      handle(
+        new Request('https://fn.test/', {
+          method: 'POST',
+          headers: { authorization: 'Bearer t', origin: 'https://ka1se1.github.io', ...headers },
+          body: JSON.stringify({ image_url }),
+        }),
+        deps,
+        ms,
+      )
+    const fail = async (...args: Parameters<typeof call>) => {
+      const res = await call(...args)
+      return { status: res.status, code: (await res.json()).error?.code }
+    }
+    return { deps, call, fail }
+  }
+
+  it('画像をそのままの中身で返す', async () => {
+    const { deps, call } = setup()
+    const res = await call()
+    expect(res.status).toBe(200)
+    // supabase-js が Blob として受け取る型
+    expect(res.headers.get('content-type')).toBe('application/octet-stream')
+    expect(res.headers.get('access-control-allow-origin')).toBe('https://ka1se1.github.io')
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(BYTES)
+    expect(deps.fetchPage.mock.calls[0][2]).toContain('image/')
+  })
+  it('画像でないもの・SVG・空の応答を断る', async () => {
+    for (const type of ['text/html', 'image/svg+xml', 'image/svg+xml; charset=utf-8', 'application/octet-stream', '']) {
+      expect((await setup({ fetchPage: async () => image(type) }).fail()).code, type).toBe('not_image')
+    }
+    const none = new Response(new Uint8Array(), { headers: { 'content-type': 'image/png' } })
+    expect((await setup({ fetchPage: async () => none }).fail()).code).toBe('not_image')
+    expect((await setup({ fetchPage: async () => image('image/webp; q=1') }).call()).status).toBe(200)
+  })
+  it('大きすぎる画像は、切り詰めずにエラーにする', async () => {
+    const declared = image('image/jpeg', { 'content-length': String(LIMITS.maxImageBytes + 1) })
+    expect((await setup({ fetchPage: async () => declared }).fail()).code).toBe('image_too_large')
+
+    // 大きさを名乗らない応答も、上限を超えたところで止める
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        sent += 1_000_000
+        c.enqueue(new Uint8Array(1_000_000))
+      },
+    })
+    const endless = new Response(body, { headers: { 'content-type': 'image/png' } })
+    expect((await setup({ fetchPage: async () => endless }).fail()).code).toBe('image_too_large')
+    expect(sent).toBeLessThan(LIMITS.maxImageBytes + 3_000_000)
+  })
+  it('上限ちょうどの画像は通す', async () => {
+    const exact = new Response(new Uint8Array(LIMITS.maxImageBytes), { headers: { 'content-type': 'image/png' } })
+    const res = await setup({ fetchPage: async () => exact }).call()
+    expect((await res.arrayBuffer()).byteLength).toBe(LIMITS.maxImageBytes)
+  })
+  it('内部のアドレスには、転送された場合も取りに行かない', async () => {
+    const direct = setup()
+    for (const url of ['https://169.254.169.254/a.png', 'https://localhost/a.png', 'https://db.internal/a.png']) {
+      expect((await direct.fail(url)).code, url).toBe('blocked_url')
+    }
+    expect((await direct.fail('http://shop.jp/a.png')).code).toBe('not_https')
+    expect(direct.deps.fetchPage).not.toHaveBeenCalled()
+
+    const inner = setup({ resolve: async () => ['10.0.0.1'] })
+    expect((await inner.fail()).code).toBe('blocked_url')
+    expect(inner.deps.fetchPage).not.toHaveBeenCalled()
+
+    const moved = setup({
+      fetchPage: vi.fn(async () => new Response(null, { status: 302, headers: { location: 'https://b.jp/a.png' } })),
+      resolve: async (host) => [host === 'b.jp' ? '127.0.0.1' : '8.8.8.8'],
+    })
+    expect((await moved.fail()).code).toBe('blocked_url')
+    expect(moved.deps.fetchPage).toHaveBeenCalledTimes(1)
+  })
+  it('ログイン・許可したサイト・入力の形・時間制限も、ページと同じに扱う', async () => {
+    const { deps, fail } = setup({ verifyUser: async () => false })
+    expect(await fail()).toEqual({ status: 401, code: 'unauthorized' })
+    expect((await fail(undefined, { origin: 'https://evil.test' })).status).toBe(403)
+    expect(deps.fetchPage).not.toHaveBeenCalled()
+    expect((await setup().fail(123)).code).toBe('invalid_url')
+    expect((await setup().fail(`https://shop.jp/${'a'.repeat(LIMITS.maxUrl)}`)).code).toBe('invalid_url')
+    const slow = setup({ fetchPage: () => new Promise(() => {}) })
+    expect(await slow.fail(undefined, {}, 20)).toEqual({ status: 504, code: 'timeout' })
+    const gone = setup({ fetchPage: async () => new Response('', { status: 404 }) })
+    expect((await gone.fail()).code).toBe('not_found')
+  })
+})

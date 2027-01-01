@@ -1,4 +1,5 @@
 // Edge Function import-url: 商品ページのURLから、名前・ブランド・画像・価格を読み取る。
+// { image_url } を渡すと、その画像そのものを返す。
 //
 // verify_jwt は既定（有効）のまま使う。ただしその検査は API キーだけでも通るため、
 // 利用者としてログインしているかを、ここでも Auth サーバーに問い合わせて確かめる。
@@ -48,14 +49,14 @@ const resolve: Deps['resolve'] = async (host, signal) => {
   return (await Promise.all([lookup('A'), lookup('AAAA')])).flat()
 }
 
-const fetchPage: Deps['fetchPage'] = (url, signal) =>
+const fetchPage: Deps['fetchPage'] = (url, signal, accept) =>
   fetch(url, {
     redirect: 'manual',
     signal,
     // 利用者のトークンや個人情報は付けない
     headers: {
       'User-Agent': 'Mozilla/5.0 (compatible; ClosetImporter/1.0)',
-      Accept: 'text/html,application/xhtml+xml',
+      Accept: accept,
       'Accept-Language': 'ja,en;q=0.5',
     },
   })

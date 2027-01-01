@@ -1,0 +1,204 @@
+import { useEffect, useRef, useState } from 'react'
+import { errorMessage } from '../lib/errors'
+import { describeCandidate, suggestionDocument, type ProductCandidate } from '../lib/products'
+import type { RecognitionResult } from '../lib/recognize'
+import type { ImportedProduct } from '../lib/types'
+import { useStore } from '../store'
+import { useAction } from '../useAction'
+
+type Row = {
+  candidate: ProductCandidate
+  /** 商品ページから読み取った内容。読み取り中と失敗のときは null */
+  product: ImportedProduct | null
+  error: string | null
+}
+
+/**
+ * 認識結果から商品ページの候補を探し、選ばせる。候補はこの部品だけが持つので、
+ * 認識結果が捨てられて表示が消えると、一緒に捨てられる
+ */
+export function ProductFinder({
+  result,
+  onPick,
+}: {
+  result: RecognitionResult
+  onPick: (url: string, product: ImportedProduct) => void
+}) {
+  const { repo } = useStore()
+  const finding = useAction()
+  const picking = useAction()
+  const [rows, setRows] = useState<Row[] | null>(null)
+  const [suggestions, setSuggestions] = useState<string[]>([])
+  const [picked, setPicked] = useState<string | null>(null)
+
+  const alive = useRef(false)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  // 一覧のための読み取りと、選んだときの読み取りを、二重に行わないための控え
+  const pages = useRef(new Map<string, Promise<ImportedProduct>>())
+
+  /** 商品ページを読み取り、結果を一覧に反映する。失敗したものは、次に呼ばれたとき取り直す */
+  function loadPage(url: string): Promise<ImportedProduct> {
+    const known = pages.current.get(url)
+    if (known) return known
+    const update = (change: Partial<Row>) =>
+      setRows((rs) => rs && rs.map((r) => (r.candidate.url === url ? { ...r, ...change } : r)))
+    const page = repo.importUrl(url).then(
+      (product) => {
+        update({ product, error: null })
+        return product
+      },
+      (e: unknown) => {
+        pages.current.delete(url)
+        update({ error: errorMessage(e) })
+        throw e
+      },
+    )
+    pages.current.set(url, page)
+    return page
+  }
+
+  function find() {
+    picking.clear()
+    return finding.run(async () => {
+      const found = await repo.findProducts(result)
+      if (!alive.current) return
+      setPicked(null)
+      setSuggestions(found.suggestions)
+      setRows(found.candidates.map((candidate) => ({ candidate, product: null, error: null })))
+      // 写真と価格は、表示を待たせずに後から補う。控えがあれば、それを使う
+      for (const { url } of found.candidates) {
+        loadPage(url).then(
+          (product) =>
+            setRows((rs) => rs && rs.map((r) => (r.candidate.url === url ? { ...r, product } : r))),
+          () => {}, // 失敗は loadPage が一覧に出す
+        )
+      }
+    })
+  }
+
+  function pick(url: string) {
+    return picking.run(async () => {
+      const product = await loadPage(url)
+      // 待っている間に写真が変わったら、その写真の商品ではないので入れない
+      if (!alive.current) return
+      onPick(url, product)
+      setPicked(url)
+    })
+  }
+
+  const allFailed = rows !== null && rows.length > 0 && rows.every((r) => r.error !== null)
+
+  return (
+    <div className="finder">
+      <button
+        type="button"
+        className={`button button-full ${rows ? 'button-outline' : 'button-accent'}`}
+        disabled={finding.busy || picking.busy}
+        onClick={find}
+      >
+        {finding.busy ? '商品候補を探しています…' : rows ? '候補を探し直す' : '商品候補を探す'}
+      </button>
+      <p className="hint">
+        {repo.demo
+          ? 'デモでは検索せず、見本の候補を出します。'
+          : '認識結果の文字（写真は含みません）を検索サービスのTavilyに送り、商品ページを探します。AI認識と合わせた1日の回数を、1回分使います。'}
+      </p>
+      {finding.error && (
+        <p className="form-error" role="alert">
+          {finding.error}
+        </p>
+      )}
+      {rows?.length === 0 && !finding.busy && (
+        <p className="notice" role="status">
+          商品ページの候補は見つかりませんでした。下のリンクから探して、URLを貼ってください。
+        </p>
+      )}
+      {rows && rows.length > 0 && (
+        <>
+          <p role="status">
+            {rows.length}件の候補があります。正しい商品をタップすると、写真と情報を取り込みます。
+          </p>
+          {allFailed && (
+            <p className="form-error" role="alert">
+              どの候補もページを読み取れませんでした。{rows[0].error}
+            </p>
+          )}
+          <ul className="candidates">
+            {rows.map(({ candidate, product, error }) => {
+              const { url } = candidate
+              const { title, shop, price, image } = describeCandidate(candidate, product)
+              return (
+                <li key={url}>
+                  <button
+                    type="button"
+                    className="candidate"
+                    aria-pressed={picked === url}
+                    aria-label={`「${title}」（${shop}）を選ぶ`}
+                    disabled={picking.busy || finding.busy}
+                    onClick={() => pick(url)}
+                  >
+                    <Thumbnail url={image} />
+                    <span className="candidate-text">
+                      <span className="candidate-title">{title}</span>
+                      <span className="recognition-note">
+                        {shop}
+                        {price && `・${price}`}
+                      </span>
+                      {picked === url && <span className="candidate-picked">取り込みました</span>}
+                      {!product && (
+                        <span className="recognition-note">
+                          {error ? 'ページを読み取れませんでした' : 'ページを読み取っています…'}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <a
+                    className="candidate-link"
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`「${title}」のページを開く（新しいタブ）`}
+                  >
+                    開く
+                  </a>
+                </li>
+              )
+            })}
+          </ul>
+          {picking.error && !allFailed && (
+            <p className="form-error" role="alert">
+              この候補は取り込めませんでした。ほかの候補も選べます。{picking.error}
+            </p>
+          )}
+        </>
+      )}
+      {/* Google検索（Gemini）で探すときだけ届き、規約上、検索結果と一緒に表示する。今のTavilyでは空。外から来たHTMLなので、スクリプトも同一オリジンも許可しない */}
+      {suggestions.map((html, i) => (
+        <iframe
+          key={html}
+          className="search-suggestions"
+          title={`Google検索の関連キーワード${suggestions.length > 1 ? i + 1 : ''}`}
+          sandbox="allow-popups allow-popups-to-escape-sandbox"
+          srcDoc={suggestionDocument(html)}
+        />
+      ))}
+    </div>
+  )
+}
+
+function Thumbnail({ url }: { url: string | null }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  return (
+    <span className="candidate-image">
+      {url && url !== failedUrl && (
+        <img src={url} alt="" referrerPolicy="no-referrer" onError={() => setFailedUrl(url)} />
+      )}
+    </span>
+  )
+}

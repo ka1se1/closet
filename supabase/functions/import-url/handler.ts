@@ -6,14 +6,22 @@ import { checkAddresses, checkUrl, ImportError } from './guard.ts'
 
 export type Deps = {
   /** リダイレクトを追わずに取得する */
-  fetchPage: (url: URL, signal: AbortSignal) => Promise<Response>
+  fetchPage: (url: URL, signal: AbortSignal, accept: string) => Promise<Response>
   /** A と AAAA の結果。見つからなければ空配列、確認できなければ例外 */
   resolve: (host: string, signal: AbortSignal) => Promise<string[]>
   /** ログイン中の利用者として有効なトークンか */
   verifyUser: (authorization: string, apikey: string | null) => Promise<boolean>
 }
 
-export const LIMITS = { timeoutMs: 8000, maxBytes: 1024 * 1024, maxRedirects: 3, maxUrl: 2000 }
+export const LIMITS = {
+  timeoutMs: 8000,
+  maxBytes: 1024 * 1024,
+  // 保存時に長辺1200pxへ縮小するので、それ以上に大きな元画像は要らない。高画質のPNGでも
+  // たいてい収まり、関数のメモリとスマホの通信量を使いすぎない値として5MBにしている
+  maxImageBytes: 5 * 1024 * 1024,
+  maxRedirects: 3,
+  maxUrl: 2000,
+}
 
 const ALLOWED_ORIGIN = /^(?:https:\/\/ka1se1\.github\.io|http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?)$/
 
@@ -46,11 +54,65 @@ async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> 
   return out.subarray(0, size)
 }
 
-async function fetchHtml(input: string, deps: Deps, signal: AbortSignal) {
+/** 上限を超えたらエラーにする。画像は途中までだと壊れるため、切り詰めない */
+async function readWhole(res: Response, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
+  const tooLarge = () =>
+    new ImportError('image_too_large', `画像が大きすぎます（${maxBytes / 1024 / 1024}MBまで）。`)
+  if (Number(res.headers.get('content-length')) > maxBytes) {
+    await res.body?.cancel().catch(() => {})
+    throw tooLarge()
+  }
+  const reader = res.body?.getReader()
+  const parts: Uint8Array[] = []
+  let size = 0
+  while (reader) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    // content-length がない、または実際と違う場合にも、上限で止める
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {})
+      throw tooLarge()
+    }
+    parts.push(value)
+  }
+  const out = new Uint8Array(size)
+  let offset = 0
+  for (const part of parts) {
+    out.set(part, offset)
+    offset += part.length
+  }
+  return out
+}
+
+type Kind = {
+  accept: string
+  /** 受け付ける content-type */
+  type: RegExp
+  wrongType: () => ImportError
+  notFound: string
+}
+const PAGE: Kind = {
+  accept: 'text/html,application/xhtml+xml',
+  type: /^\s*(?:text\/html|application\/xhtml\+xml)\b/i,
+  wrongType: () => new ImportError('not_html', '商品ページではないURLのようです。'),
+  notFound: 'ページが見つかりませんでした。URLを確認してください。',
+}
+// スクリプトを含められる SVG や、ブラウザで開けない形式は受け付けない
+const IMAGE: Kind = {
+  accept: 'image/webp,image/png,image/jpeg,image/gif;q=0.8',
+  type: /^\s*image\/(?:jpe?g|pjpeg|png|webp|gif|avif)\s*(?:;|$)/i,
+  wrongType: () =>
+    new ImportError('not_image', '画像ではないURLか、対応していない形式の画像です。'),
+  notFound: '画像が見つかりませんでした。URLを確認してください。',
+}
+
+/** 宛先を検査しながら取得する。転送先にも、毎回同じ検査をかける */
+async function fetchChecked(input: string, kind: Kind, deps: Deps, signal: AbortSignal) {
   let url = checkUrl(input)
   for (let hop = 0; ; hop++) {
     checkAddresses(await deps.resolve(url.hostname.replace(/\.+$/, ''), signal))
-    const res = await deps.fetchPage(url, signal)
+    const res = await deps.fetchPage(url, signal, kind.accept)
 
     const location = res.headers.get('location')
     if ([301, 302, 303, 307, 308].includes(res.status) && location) {
@@ -63,15 +125,27 @@ async function fetchHtml(input: string, deps: Deps, signal: AbortSignal) {
     }
 
     const type = res.headers.get('content-type') ?? ''
-    if (!res.ok || !/^\s*(?:text\/html|application\/xhtml\+xml)\b/i.test(type)) {
+    if (!res.ok || !kind.type.test(type)) {
       await res.body?.cancel().catch(() => {})
-      if (res.ok) throw new ImportError('not_html', '商品ページではないURLのようです。')
+      if (res.ok) throw kind.wrongType()
       throw res.status === 404 || res.status === 410
-        ? new ImportError('not_found', 'ページが見つかりませんでした。URLを確認してください。')
+        ? new ImportError('not_found', kind.notFound)
         : new ImportError('refused', `サイト側に読み取りを断られました（${res.status}）。`)
     }
-    return { url, html: decodeHtml(await readCapped(res, LIMITS.maxBytes), type) }
+    return { url, res, type }
   }
+}
+
+async function fetchHtml(input: string, deps: Deps, signal: AbortSignal) {
+  const { url, res, type } = await fetchChecked(input, PAGE, deps, signal)
+  return { url, html: decodeHtml(await readCapped(res, LIMITS.maxBytes), type) }
+}
+
+async function fetchImage(input: string, deps: Deps, signal: AbortSignal) {
+  const { res } = await fetchChecked(input, IMAGE, deps, signal)
+  const bytes = await readWhole(res, LIMITS.maxImageBytes)
+  if (bytes.length === 0) throw IMAGE.wrongType()
+  return bytes
 }
 
 /** 中断に対応していない処理が混ざっても、全体が時間内に終わるようにする */
@@ -111,9 +185,24 @@ export async function handle(req: Request, deps: Deps, timeoutMs = LIMITS.timeou
     }
 
     const body: unknown = await req.json().catch(() => null)
-    const input = (body as { url?: unknown } | null)?.url
+    // { url } なら商品ページの読み取り、{ image_url } なら画像の取得
+    const { url: pageUrl, image_url: imageUrl } = (body ?? {}) as Record<string, unknown>
+    const wantsImage = pageUrl === undefined && imageUrl !== undefined
+    const input = wantsImage ? imageUrl : pageUrl
     if (typeof input !== 'string' || !input.trim() || input.length > LIMITS.maxUrl) {
       throw new ImportError('invalid_url', 'URLの形式を確認してください。', 400)
+    }
+
+    if (wantsImage) {
+      const bytes = await withTimeout((s) => fetchImage(input.trim(), deps, s), timeoutMs)
+      // supabase-js は image/* を文字列として読んで壊すため、Blob で受け取れる型で返す
+      return new Response(bytes, {
+        headers: {
+          ...headers,
+          'Content-Type': 'application/octet-stream',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      })
     }
 
     const { url, html } = await withTimeout((s) => fetchHtml(input.trim(), deps, s), timeoutMs)
@@ -126,6 +215,6 @@ export async function handle(req: Request, deps: Deps, timeoutMs = LIMITS.timeou
     if (e instanceof ImportError) return fail(e)
     // 取得先や内部の事情が分かる文言は返さず、ログにだけ残す
     console.error('import-url:', e instanceof Error ? e.name : 'unknown')
-    return fail(new ImportError('fetch_failed', 'ページを取得できませんでした。', 502))
+    return fail(new ImportError('fetch_failed', 'サイトから取得できませんでした。', 502))
   }
 }

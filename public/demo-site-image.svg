@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168 164">
+  <rect width="168" height="164" fill="#f1efeb"/>
+  <g transform="translate(18 18) scale(1.1)">
+    <path fill="#8d8f93" d="M38 42C40 34 45 27 51 27L56 40 50 46Z"/>
+    <path fill="#a9abae" d="M16 50C16 44 20 42 26 43 32 46 38 45 42 38L48 34C52 42 62 54 76 60 92 64 106 66 108 78V82H14C13 72 17 62 16 50Z"/>
+    <path fill="#6b1f2e" d="M16 50C16 44 20 42 26 43L27 58 16 60Z"/>
+    <path fill="#c9a36b" d="M12 79H110C112 89 108 93 102 93H20C13 93 11 89 12 79Z"/>
+  </g>
+  <text x="84" y="148" text-anchor="middle" font-family="sans-serif" font-size="9" fill="#6a6a6d">見本の画像</text>
+</svg>
