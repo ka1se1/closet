@@ -1,0 +1,33 @@
+import { createContext, useContext } from 'react'
+import { href } from './lib/router'
+import type { AppData, ClosetItem, Profile, Repo, SaveItemInput } from './lib/types'
+
+export type Store = {
+  repo: Repo
+  data: AppData
+  email: string | null
+  /** 失敗時は元に戻し、トーストで知らせる */
+  toggleFavorite(item: ClosetItem): Promise<void>
+  /** 以下は失敗すると例外を投げる。表示は呼び出し側で行う */
+  saveItem(input: SaveItemInput): Promise<ClosetItem>
+  deleteItem(item: ClosetItem): Promise<void>
+  setAccepted(id: string, accepted: boolean): Promise<void>
+  saveProfile(profile: Profile): Promise<void>
+}
+
+export const StoreContext = createContext<Store | null>(null)
+export const ToastContext = createContext<(message: string) => void>(() => {})
+
+export function useStore(): Store {
+  const store = useContext(StoreContext)
+  if (!store) throw new Error('StoreContext がありません')
+  return store
+}
+
+export const useToast = () => useContext(ToastContext)
+
+/** デモ中は #/demo 配下のリンクを作る */
+export function useHref() {
+  const { demo } = useStore().repo
+  return (path: string) => href(demo, path)
+}
