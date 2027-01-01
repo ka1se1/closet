@@ -9,17 +9,32 @@ export type Config = {
   /** 空文字なら未設定 */
   geminiKey: string
   model: string
+  /** model が一時的に使えないときの代わり。空文字なら代えない */
+  fallbackModel: string
   dailyLimit: number
 }
 export type Deps = {
   fetch: (url: string, init: RequestInit) => Promise<Response>
+  /** やり直す前の待ち。テストで待たずに済むように差し替えられる */
+  sleep?: (ms: number) => Promise<void>
   config: Config
 }
 
-export const DEFAULTS = { model: 'gemini-3.8-flash', dailyLimit: 20 }
+export const DEFAULTS = {
+  model: 'gemini-3.8-flash',
+  fallbackModel: 'gemini-3.5-flash-lite',
+  dailyLimit: 20,
+}
 
 export const LIMITS = {
-  timeoutMs: 30_000,
+  /** Gemini にかけてよい時間。やり直しと待ちも含めた合計 */
+  timeoutMs: 45_000,
+  /** そのうち1回の呼び出しにかけてよい時間。返事がないモデルで、全体を使い切らないため */
+  attemptTimeoutMs: 15_000,
+  /** 同じモデルでやり直す前の待ち */
+  retryDelayMs: 1000,
+  /** 残り時間がこれより短ければ、やり直さない */
+  minRetryMs: 5000,
   supabaseTimeoutMs: 5000,
   /** 写真の大きさの上限（base64 を戻したあと） */
   maxImageBytes: 2 * 1024 * 1024,
@@ -175,16 +190,23 @@ type GeminiResponse = {
   candidates?: { content?: { parts?: { text?: unknown; thought?: unknown }[] } }[]
 }
 
-async function recognize(
+/** 時間をおくか、モデルを代えれば通りうる失敗 */
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504])
+
+type Attempt = { body: GeminiResponse | null } | { error: RecognizeError; retryable: boolean }
+
+/** Gemini を1回呼ぶ。label は、何回目かをログに残すためのもの */
+async function callGemini(
   image: Image,
+  model: string,
+  label: string,
+  signal: AbortSignal,
   { fetch, config }: Deps,
-  timeoutMs: number,
-): Promise<Recognition> {
-  const model = encodeURIComponent(config.model.replace(/^models\//, ''))
-  let body: GeminiResponse | null
+): Promise<Attempt> {
+  const log = `model=${model} attempt=${label}`
   try {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: 'POST',
         headers: { 'x-goog-api-key': config.geminiKey, 'Content-Type': 'application/json' },
@@ -197,28 +219,66 @@ async function recognize(
             maxOutputTokens: 8192,
           },
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       },
     )
     if (!res.ok) {
-      console.error('recognize-item: gemini HTTP', res.status)
-      throw await geminiFailure(res)
+      console.error('recognize-item: gemini HTTP', res.status, log)
+      return { error: await geminiFailure(res), retryable: RETRYABLE_STATUS.has(res.status) }
     }
     const raw = await res.text()
+    console.log('recognize-item: gemini HTTP', res.status, log)
     try {
-      body = JSON.parse(raw)
+      return { body: JSON.parse(raw) }
     } catch {
-      body = null
+      return { body: null }
     }
   } catch (e) {
-    if (e instanceof RecognizeError) throw e
     const name = e instanceof Error ? e.name : 'unknown'
-    console.error('recognize-item: gemini', name)
-    throw name === 'TimeoutError' || name === 'AbortError'
-      ? new RecognizeError('timeout', '時間内に認識が終わりませんでした。もう一度お試しください。', 504)
-      : new RecognizeError('ai_unavailable', 'AIに接続できませんでした。時間をおいてお試しください。', 502)
+    console.error('recognize-item: gemini', name, log)
+    // 時間切れも、混雑で返事がないだけのことがあるので、やり直す
+    return {
+      error:
+        name === 'TimeoutError' || name === 'AbortError'
+          ? new RecognizeError('timeout', '時間内に認識が終わりませんでした。もう一度お試しください。', 504)
+          : new RecognizeError('ai_unavailable', 'AIに接続できませんでした。時間をおいてお試しください。', 502),
+      retryable: true,
+    }
   }
+}
 
+/** 一時的な失敗なら、代わりのモデルで、それでもだめなら少し待ってもう一度やり直す */
+async function generate(image: Image, deps: Deps, timeoutMs: number): Promise<GeminiResponse | null> {
+  const { config, sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = deps
+  const model = config.model.replace(/^models\//, '')
+  const fallback = config.fallbackModel.replace(/^models\//, '')
+  // 混雑は同じモデルで続きやすく、失敗が返るまでに10秒ほどかかることもある。
+  // 別のモデルなら混み具合も別なので、先に、待たずに試す
+  const retries =
+    fallback && fallback !== model
+      ? [
+          { model: fallback, delayMs: 0 },
+          { model: fallback, delayMs: LIMITS.retryDelayMs },
+        ]
+      : [{ model, delayMs: LIMITS.retryDelayMs }]
+
+  // 1回ごとに区切りつつ、全体の期限も超えない。やり直しても、利用者を待たせる上限は変わらない
+  const deadline = Date.now() + timeoutMs
+  const attemptSignal = () => AbortSignal.timeout(Math.min(LIMITS.attemptTimeoutMs, deadline - Date.now()))
+  const total = retries.length + 1
+  let result = await callGemini(image, model, `1/${total}`, attemptSignal(), deps)
+  for (const [i, next] of retries.entries()) {
+    if (!('error' in result) || !result.retryable) break
+    if (deadline - Date.now() - next.delayMs < LIMITS.minRetryMs) break
+    if (next.delayMs) await sleep(next.delayMs)
+    result = await callGemini(image, next.model, `${i + 2}/${total}`, attemptSignal(), deps)
+  }
+  if ('error' in result) throw result.error
+  return result.body
+}
+
+async function recognize(image: Image, deps: Deps, timeoutMs: number): Promise<Recognition> {
+  const body = await generate(image, deps, timeoutMs)
   const parts = body?.candidates?.[0]?.content?.parts
   const text = (Array.isArray(parts) ? parts : [])
     .map((p) => (typeof p?.text === 'string' && p.thought !== true ? p.text : ''))

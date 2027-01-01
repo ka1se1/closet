@@ -22,6 +22,7 @@ const gemini = (text: string) => json({ candidates: [{ content: { parts: [{ text
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(console, 'log').mockImplementation(() => {})
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -35,7 +36,11 @@ describe('handle', () => {
     const claim = vi.fn<Route>(over.claim ?? (() => json([{ allowed: true, used: 1, daily_limit: 20 }])))
     const ai = vi.fn<Route>(over.ai ?? (() => gemini(JSON.stringify(AI))))
     const urls: string[] = []
+    const sleep = vi.fn(async (_ms: number) => {})
+    /** Gemini に送った順の、モデル名 */
+    const models = () => urls.flatMap((u) => /\/models\/(.+):generateContent$/.exec(u)?.[1] ?? [])
     const deps: Deps = {
+      sleep,
       fetch: async (url, init) => {
         urls.push(url)
         if (url === 'https://db.test/auth/v1/user') return user(init)
@@ -74,7 +79,7 @@ describe('handle', () => {
         headers: res.headers,
       }
     }
-    return { user, claim, ai, urls, deps, call }
+    return { user, claim, ai, urls, models, sleep, deps, call }
   }
 
   it('写真と指示を送り、整えた結果を返す', async () => {
@@ -181,31 +186,172 @@ describe('handle', () => {
   })
   it('AI側の失敗を、内部の事情を出さずに伝える', async () => {
     const detail = (status: number, message = 'internal detail') => () => json({ error: { message } }, status)
-    for (const [ai, status, code] of [
-      [detail(429), 429, 'ai_rate_limited'],
-      [detail(403), 502, 'ai_config'],
-      [detail(404), 502, 'ai_config'],
-      [detail(400, 'API key not valid. internal detail'), 502, 'ai_config'],
-      [detail(400), 422, 'ai_rejected'],
-      [detail(500), 502, 'ai_unavailable'],
-      [detail(503), 502, 'ai_unavailable'],
-      [() => Promise.reject(new TypeError('internal detail')), 502, 'ai_unavailable'],
-      [() => json({ promptFeedback: { blockReason: 'SAFETY' } }), 502, 'no_result'],
-      [() => json({ candidates: [{ finishReason: 'MAX_TOKENS' }] }), 502, 'no_result'],
-      [() => new Response('<html>internal detail'), 502, 'no_result'],
-      [() => gemini('{"name": "途中で'), 502, 'bad_response'],
-      [() => gemini('{}'), 422, 'not_recognized'],
-    ] as [Route, number, string][]) {
-      const r = await setup({ ai }).call()
+    // 最後の数は、Gemini を呼ぶ回数。一時的な失敗だけやり直す
+    for (const [ai, status, code, times] of [
+      [detail(429), 429, 'ai_rate_limited', 3],
+      [detail(401), 502, 'ai_config', 1],
+      [detail(403), 502, 'ai_config', 1],
+      [detail(404), 502, 'ai_config', 1],
+      [detail(400, 'API key not valid. internal detail'), 502, 'ai_config', 1],
+      [detail(400), 422, 'ai_rejected', 1],
+      [detail(500), 502, 'ai_unavailable', 3],
+      [detail(502), 502, 'ai_unavailable', 3],
+      [detail(503), 502, 'ai_unavailable', 3],
+      [detail(504), 502, 'ai_unavailable', 3],
+      [() => Promise.reject(new TypeError('internal detail')), 502, 'ai_unavailable', 3],
+      [() => json({ promptFeedback: { blockReason: 'SAFETY' } }), 502, 'no_result', 1],
+      [() => json({ candidates: [{ finishReason: 'MAX_TOKENS' }] }), 502, 'no_result', 1],
+      [() => new Response('<html>internal detail'), 502, 'no_result', 1],
+      [() => gemini('{"name": "途中で'), 502, 'bad_response', 1],
+      [() => gemini('{}'), 422, 'not_recognized', 1],
+    ] as [Route, number, string, number][]) {
+      const { claim, models, call } = setup({ ai })
+      const r = await call()
       expect(r).toMatchObject({ status, code })
       expect(r.message).toMatch(/[ぁ-ん]/)
       expect(r.message).not.toMatch(/internal|secret-key|gemini/i)
+      expect(models()).toHaveLength(times)
+      expect(claim).toHaveBeenCalledTimes(1)
     }
+  })
+
+  /** 決めた順に失敗し、そのあとは成功する */
+  const failing = (...failures: (number | Error)[]): Route => () => {
+    const f = failures.shift()
+    if (f instanceof Error) throw f
+    return f ? json({ error: { message: 'internal detail' } }, f) : gemini(JSON.stringify(AI))
+  }
+  it('一時的な失敗なら、待たずに代わりのモデルに切り替える。回数は1回分だけ使う', async () => {
+    for (const failure of [503, 429, new TypeError('down')]) {
+      const { ai, claim, models, sleep, call } = setup({ ai: failing(failure) })
+      expect(await call()).toMatchObject({ status: 200, recognition: AI })
+      expect(models()).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite'])
+      expect(ai.mock.calls[1][0].body).toBe(ai.mock.calls[0][0].body)
+      expect(sleep).not.toHaveBeenCalled()
+      expect(claim).toHaveBeenCalledTimes(1)
+    }
+  })
+  it('代わりのモデルも失敗したら、少し待ってもう一度だけ試す', async () => {
+    const { claim, models, sleep, call } = setup({ ai: failing(503, 503) })
+    expect(await call()).toMatchObject({ status: 200, recognition: AI })
+    expect(models()).toEqual([DEFAULTS.model, DEFAULTS.fallbackModel, DEFAULTS.fallbackModel])
+    expect(sleep.mock.calls).toEqual([[LIMITS.retryDelayMs]])
+    expect(claim).toHaveBeenCalledTimes(1)
+  })
+  it('代わりのモデルは設定で変えられる。空か、既定と同じなら、待って同じモデルで試す', async () => {
+    const run = async (config: Partial<Config>) => {
+      const { models, sleep, call } = setup({ ai: () => json({}, 503), config })
+      expect(await call()).toMatchObject({ status: 502, code: 'ai_unavailable' })
+      expect(sleep.mock.calls).toEqual([[LIMITS.retryDelayMs]])
+      return models()
+    }
+    expect(await run({ model: 'a', fallbackModel: 'models/b' })).toEqual(['a', 'b', 'b'])
+    expect(await run({ model: 'a', fallbackModel: '' })).toEqual(['a', 'a'])
+    expect(await run({ model: 'models/a', fallbackModel: 'a' })).toEqual(['a', 'a'])
+  })
+  it('やり直した先の失敗は、最後のものを伝える', async () => {
+    const { models, call } = setup({ ai: failing(503, 400) })
+    expect(await call()).toMatchObject({ status: 422, code: 'ai_rejected' })
+    expect(models()).toHaveLength(2)
+  })
+  it('残り時間が足りなければ、やり直さない', async () => {
+    const run = async (ms: number, config?: Partial<Config>) => {
+      const { models, sleep, call } = setup({ ai: () => json({}, 503), config })
+      expect(await call(undefined, {}, ms)).toMatchObject({ status: 502, code: 'ai_unavailable' })
+      expect(sleep).not.toHaveBeenCalled()
+      return models().length
+    }
+    expect(await run(LIMITS.minRetryMs - 1)).toBe(1)
+    // 待つ分を除くと足りない。待たずに済む、代わりのモデルの1回目だけは試す
+    const short = LIMITS.minRetryMs + LIMITS.retryDelayMs - 1
+    expect(await run(short, { fallbackModel: '' })).toBe(1)
+    expect(await run(short)).toBe(2)
+  })
+  it('試行ごとの状態とモデルをログに残し、キーと写真は残さない', async () => {
+    await setup({ ai: failing(503, new TypeError('internal detail')) }).call()
+    const logs = [...vi.mocked(console.error).mock.calls, ...vi.mocked(console.log).mock.calls].map((a) => a.join(' '))
+    expect(logs).toEqual([
+      'recognize-item: gemini HTTP 503 model=gemini-3.8-flash attempt=1/3',
+      'recognize-item: gemini TypeError model=gemini-3.5-flash-lite attempt=2/3',
+      'recognize-item: gemini HTTP 200 model=gemini-3.5-flash-lite attempt=3/3',
+    ])
+    expect(logs.join()).not.toMatch(/secret-key|\/9j\/|internal/)
+  })
+  describe('返事がないとき', () => {
+    /** 時計を差し替え、signal の時間まで待って打ち切られたことにする。limits は、試行ごとの上限 */
+    function setupClock(ai: (hang: () => never) => Route, config?: Partial<Config>) {
+      let now = 0
+      vi.spyOn(Date, 'now').mockImplementation(() => now)
+      const timeout = vi.spyOn(AbortSignal, 'timeout')
+      const limits: number[] = []
+      const route = ai(() => {
+        now += limits.at(-1)!
+        throw new DOMException('internal detail', 'TimeoutError')
+      })
+      const s = setup({
+        ai: (init) => {
+          // 直前に作った signal が、そのまま渡っている
+          expect(init.signal).toBe(timeout.mock.results.at(-1)!.value)
+          limits.push(timeout.mock.lastCall![0])
+          return route(init)
+        },
+        config,
+      })
+      s.sleep.mockImplementation(async (ms) => {
+        now += ms
+      })
+      return { ...s, limits, elapsed: () => now }
+    }
+
+    it('1回目を途中で打ち切り、代わりのモデルで続ける', async () => {
+      let n = 0
+      const { claim, models, limits, sleep, call } = setupClock(
+        (hang) => () => (n++ ? gemini(JSON.stringify(AI)) : hang()),
+      )
+      expect(await call()).toMatchObject({ status: 200, recognition: AI })
+      expect(models()).toEqual([DEFAULTS.model, DEFAULTS.fallbackModel])
+      expect(limits).toEqual([LIMITS.attemptTimeoutMs, LIMITS.attemptTimeoutMs])
+      expect(sleep).not.toHaveBeenCalled()
+      expect(claim).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(console.error).mock.calls.map((a) => a.join(' '))).toEqual([
+        'recognize-item: gemini TimeoutError model=gemini-3.8-flash attempt=1/3',
+      ])
+    })
+    it('すべて時間切れなら timeout。全体の時間は超えない', async () => {
+      const { claim, models, limits, elapsed, call } = setupClock((hang) => hang)
+      expect(await call()).toMatchObject({ status: 504, code: 'timeout' })
+      expect(models()).toEqual([DEFAULTS.model, DEFAULTS.fallbackModel, DEFAULTS.fallbackModel])
+      // 最後は、待ちの分だけ短くなる
+      expect(limits).toEqual([15_000, 15_000, 14_000])
+      expect(elapsed()).toBe(LIMITS.timeoutMs)
+      expect(claim).toHaveBeenCalledTimes(1)
+      expect(console.error).toHaveBeenCalledTimes(3)
+    })
+    it('代わりのモデルがなければ、待って同じモデルで試す', async () => {
+      const { models, limits, call } = setupClock((hang) => hang, { model: 'a', fallbackModel: '' })
+      expect(await call()).toMatchObject({ status: 504, code: 'timeout' })
+      expect(models()).toEqual(['a', 'a'])
+      expect(limits).toEqual([15_000, 15_000])
+    })
+    it('時間切れのあとも、残り時間が足りなければやり直さない', async () => {
+      const { models, call } = setupClock((hang) => hang)
+      const ms = LIMITS.attemptTimeoutMs + LIMITS.minRetryMs - 1
+      expect(await call(undefined, {}, ms)).toMatchObject({ status: 504, code: 'timeout' })
+      expect(models()).toHaveLength(1)
+    })
+    it('時間切れのあとに別の失敗が続けば、最後のものを伝える', async () => {
+      let n = 0
+      const { models, call } = setupClock((hang) => () => (n++ ? json({}, 503) : hang()))
+      expect(await call()).toMatchObject({ status: 502, code: 'ai_unavailable' })
+      expect(models()).toHaveLength(3)
+    })
   })
   it('時間内に終わらなければ打ち切る', async () => {
     const ai: Route = ({ signal }) =>
       new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason)))
-    expect(await setup({ ai }).call(undefined, {}, 20)).toMatchObject({ status: 504, code: 'timeout' })
+    const { models, call } = setup({ ai })
+    expect(await call(undefined, {}, 20)).toMatchObject({ status: 504, code: 'timeout' })
+    expect(models()).toHaveLength(1)
   })
   it('考える過程を除き、コードの囲みがあっても読み取る', async () => {
     const ai = () =>
