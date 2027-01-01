@@ -346,6 +346,33 @@ export function createDemoRepo(): Repo {
     importUrl: async () => {
       throw new DemoError('デモでは商品ページを読み取れません。')
     },
+    // 渡された写真は見ない。見本であることは画面に出す
+    recognizeItem: async () => ({
+      name: 'adidas サンバOG グレースエード スニーカー',
+      category: 'shoes',
+      colors: ['グレー', '白'],
+      pattern: '無地',
+      material: 'スエード',
+      season: ['spring', 'autumn', 'winter'],
+      brand: 'adidas',
+      formality: 2,
+      tags: [
+        { tag: 'ローカット', confidence: 0.96 },
+        { tag: 'ガムソール', confidence: 0.91 },
+        { tag: 'サイドライン', confidence: 0.88 },
+        { tag: 'レトロ', confidence: 0.7 },
+      ],
+      search_keywords: ['adidas サンバ OG グレー', 'adidas SAMBA OG スエード'],
+      confidence: {
+        name: 0.86,
+        category: 0.99,
+        colors: 0.93,
+        pattern: 0.9,
+        material: 0.55,
+        season: 0.5,
+        brand: 0.95,
+      },
+    }),
 
     loadSharing: async () => ({ partners: sharing ? [partnerCloset.partner] : [], invites }),
     async createInvite() {

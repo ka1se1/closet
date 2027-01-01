@@ -404,6 +404,103 @@ it('URL取り込み: 空いている項目だけを埋め、失敗したら手�
   expect(values).not.toContain('商品名')
 })
 
+const inputValues = () =>
+  [...document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input,select')].map((i) => i.value)
+
+it('AI認識: 写真から空いている項目を埋め、商品ページで名前を確定し、タグも保存する', async () => {
+  signIn()
+  let configured = false
+  handler = ({ method, path, body }) => {
+    if (path === '/functions/v1/recognize-item') {
+      if (!configured) {
+        return { status: 503, body: { error: { code: 'not_configured', message: 'AI認識はまだ設定されていません。手で入力して保存できます。' } } }
+      }
+      return {
+        body: {
+          recognition: {
+            name: 'AIの名前', category: 'onepiece', colors: ['紺'], pattern: '無地', material: 'ウール',
+            season: ['winter'], brand: 'AI BRAND', formality: 3,
+            tags: [{ tag: 'Aライン', confidence: 0.8 }], search_keywords: ['紺 ワンピース'],
+            confidence: { name: 0.9, material: 0.3 },
+          },
+        },
+      }
+    }
+    if (path === '/functions/v1/import-url') {
+      return { body: { product: { url: 'https://shop.jp/1', name: '商品名', brand: 'ACME', price: 1980, currency: 'JPY' } } }
+    }
+    if (path.startsWith('/storage/')) return { body: { Key: 'x', path: 'x', Id: 'x' } }
+    if (path === '/rest/v1/brands' && method === 'POST') return { status: 201, body: { id: 'b1', name: 'ACME' } }
+    if (path === '/rest/v1/closet_items' && method === 'POST') {
+      return {
+        status: 201,
+        body: {
+          ...(body as object), wear_count: 0, brands: { name: 'ACME' },
+          item_tags: [{ tag: '手入力', source: 'manual' }, { tag: '古いタグ', source: 'ai' }],
+        },
+      }
+    }
+    if (path === '/rest/v1/item_tags' && method === 'POST') {
+      return { status: 403, body: { code: '42501', message: 'denied' } }
+    }
+    return undefined
+  }
+  await open('#/new')
+  await waitForText('Gemini APIに送信されます')
+  const button = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'AIで認識')!
+  expect(button().disabled).toBe(true)
+  const input = document.querySelector<HTMLInputElement>('input[type=file]')!
+  Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.png')] })
+  await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+  expect(button().disabled).toBe(false)
+
+  await click('AIで認識')
+  await waitForText('まだ設定されていません')
+  configured = true
+  await fill('素材', 'リネン')
+  await click('AIで認識')
+  await waitForText('AIの認識結果')
+  expect(calls.findLast((c) => c.path === '/functions/v1/recognize-item')!.body).toEqual({
+    image: { mime_type: 'image/jpeg', data: btoa('jpeg') },
+  })
+  expect(inputValues()).toEqual(expect.arrayContaining(['AIの名前', 'onepiece', 'リネン', 'AI BRAND']))
+  expect(pageText()).toContain('自信低め')
+  expect(pageText()).not.toContain('Googleレンズ') // 未保存の写真には公開URLがない
+  const shop = document.querySelector<HTMLAnchorElement>('.search-links a')!
+  expect([shop.target, shop.rel]).toEqual(['_blank', 'noopener noreferrer'])
+
+  // AIが入れたままの名前とブランドは、商品ページのものに置き換わる
+  const url = document.querySelector<HTMLInputElement>('#page-url')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(url, 'https://shop.jp/1')
+    url.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('読み取る')
+  await waitForText('空いている項目に入れました')
+  expect(inputValues()).toEqual(expect.arrayContaining(['商品名', 'ACME', '1980', 'リネン']))
+
+  // 自動では保存しない。タグの保存に失敗しても、服は保存される
+  expect(calls.some((c) => c.path === '/rest/v1/closet_items' && c.method === 'POST')).toBe(false)
+  await click('保存する')
+  await waitForText('特徴タグは保存できませんでした')
+  expect(window.location.hash).toMatch(/^#\/item\//)
+  expect(pageText()).not.toContain('古いタグ')
+  const tagCalls = calls.filter((c) => c.path === '/rest/v1/item_tags')
+  expect(tagCalls.map((c) => c.method)).toEqual(['DELETE', 'POST'])
+  expect(tagCalls[1].body).toEqual([
+    { item_id: window.location.hash.replace('#/item/', ''), tag: 'Aライン', confidence: 0.8, source: 'ai' },
+  ])
+})
+
+it('デモ: 写真を選ばなくても、見本と分かる形でAI認識を試せる', async () => {
+  await open('#/demo/new')
+  await waitForText('見本の結果を入れます')
+  await click('AIで認識')
+  await waitForText('実際にAIが認識したものではありません')
+  expect(inputValues()).toEqual(expect.arrayContaining(['shoes', 'スエード', 'adidas']))
+  expect(calls).toEqual([])
+})
+
 it('Googleログイン: 未設定なら、移動せずに知らせる', async () => {
   handler = ({ path }) =>
     path === '/auth/v1/settings' ? { body: { external: { google: false } } } : undefined

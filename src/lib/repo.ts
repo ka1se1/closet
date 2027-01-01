@@ -2,6 +2,7 @@ import { errorCode } from './errors'
 import { safeHttpUrl } from './format'
 import { toUploadJpeg } from './image'
 import { importErrorMessage, parseImported } from './importUrl'
+import { parseRecognition, recognizeErrorMessage, toBase64, type AiTag } from './recognize'
 import { isUuid, newInviteCode } from './sharing'
 import { supabase } from './supabase'
 import {
@@ -18,11 +19,11 @@ const BUCKET = 'item'
 
 // embedding(1536次元) を毎回取らないよう、列を明示する
 const ITEM_SELECT =
-  'id,user_id,name,brand_id,category,colors,pattern,material,season,size,formality,temp_min,temp_max,image_url,image_path,original_url,purchase_price,purchase_date,purchase_place,wear_count,last_worn_at,favorite,created_at,brands(name),item_tags(tag)'
+  'id,user_id,name,brand_id,category,colors,pattern,material,season,size,formality,temp_min,temp_max,image_url,image_path,original_url,purchase_price,purchase_date,purchase_place,wear_count,last_worn_at,favorite,created_at,brands(name),item_tags(tag,source)'
 
 type SelectedItem = Omit<ClosetItem, 'brand_name' | 'tags'> & {
   brands: { name: string } | null
-  item_tags: { tag: string }[]
+  item_tags: { tag: string; source: string | null }[]
 }
 
 function toItem({ brands, item_tags, ...row }: SelectedItem): ClosetItem {
@@ -71,6 +72,21 @@ export function createSupabaseRepo(userId: string): Repo {
     if (res.error) throw res.error
     brands = [...brands, res.data]
     return res.data.id
+  }
+
+  /** 以前のAIタグを消してから入れる。ほかの由来（手入力・取り込み）のタグには触れない */
+  async function replaceAiTags(itemId: string, tags: AiTag[]) {
+    const removed = await supabase
+      .from('item_tags')
+      .delete()
+      .eq('item_id', itemId)
+      .eq('source', 'ai')
+    if (removed.error) return { removed: false, saved: false }
+    if (tags.length === 0) return { removed: true, saved: true }
+    const added = await supabase
+      .from('item_tags')
+      .insert(tags.map(({ tag, confidence }) => ({ item_id: itemId, tag, confidence, source: 'ai' })))
+    return { removed: true, saved: !added.error }
   }
 
   async function uploadPhoto(file: File, itemId: string): Promise<string> {
@@ -158,7 +174,7 @@ export function createSupabaseRepo(userId: string): Repo {
       if (error) throw error
     },
 
-    async saveItem({ id, previous, fields, brandName, photo, removePhoto }) {
+    async saveItem({ id, previous, fields, brandName, photo, removePhoto, aiTags }) {
       const brand_id = await resolveBrand(brandName)
       const oldPath = previous?.image_path ?? null
       const newPath = photo ? await uploadPhoto(photo, id) : null
@@ -189,11 +205,22 @@ export function createSupabaseRepo(userId: string): Repo {
       }
       uploaded = null
 
-      let warning: string | undefined
+      const problems: string[] = []
       if (oldPath && oldPath !== values.image_path && !(await removeObject(oldPath))) {
-        warning = '保存しました。以前の写真ファイルは削除できませんでした。'
+        problems.push('以前の写真ファイルは削除できませんでした。')
       }
-      return { item: toItem(data), warning }
+      let item_tags: SelectedItem['item_tags'] = data.item_tags
+      if (aiTags) {
+        // タグは補助の情報なので、失敗しても服の保存は成功として扱う
+        const { removed, saved } = await replaceAiTags(id, aiTags)
+        if (removed) item_tags = item_tags.filter((t) => t.source !== 'ai')
+        if (saved) item_tags = [...item_tags, ...aiTags.map(({ tag }) => ({ tag, source: 'ai' }))]
+        else problems.push('AIが付けた特徴タグは保存できませんでした。')
+      }
+      return {
+        item: toItem({ ...data, item_tags }),
+        warning: problems.length > 0 ? `保存しました。${problems.join('')}` : undefined,
+      }
     },
 
     async deleteItem(item) {
@@ -334,6 +361,17 @@ export function createSupabaseRepo(userId: string): Repo {
       const product = parseImported(data)
       if (!product) throw new Error(await importErrorMessage(null))
       return product
+    },
+
+    async recognizeItem(photo) {
+      const blob = await toUploadJpeg(photo)
+      const { data, error } = await supabase.functions.invoke('recognize-item', {
+        body: { image: { mime_type: 'image/jpeg', data: await toBase64(blob) } },
+      })
+      if (error) throw new Error(await recognizeErrorMessage(error))
+      const result = parseRecognition(data)
+      if (!result) throw new Error(await recognizeErrorMessage(null))
+      return result
     },
 
     async loadSharing() {

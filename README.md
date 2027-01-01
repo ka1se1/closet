@@ -35,8 +35,10 @@ npm run build      # アイコンを作ってから dist/ に出力
 | `src/lib/sharing.ts` | 招待コードとリンク |
 | `supabase/functions/import-url/` | 商品ページを読み取る Edge Function |
 | `supabase/functions/invite-signup/` | 招待リンクからの新規登録を行う Edge Function |
+| `supabase/functions/recognize-item/` | 写真をAI（Gemini）で認識する Edge Function |
+| `src/lib/recognize.ts` | 認識結果の検証、フォームへの反映、商品ページを探すリンク |
 | `scripts/` | アイコンの生成、バックアップ |
-| `docs/` | Googleログインの設定、バックアップと復元 |
+| `docs/` | AI認識とGoogleログインの設定、バックアップと復元 |
 
 `src/lib/database.types.ts` は Supabase の生成ファイル。補足の型は `src/lib/types.ts` に書く。0004・0005 の分（`subscriptions` の削除、`friend_links` の列、`shared_*` ビュー、関数）は適用前に手で書いたので、適用後に再生成して置き換える。
 
@@ -69,6 +71,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0002_s_tier_harde
 
 - `0004_drop_subscriptions.sql` は、使っていなかった課金用のテーブル `subscriptions` の削除。**行も消えるので、先に `node scripts/backup.mjs` で退避する。** 利用者の作成時に動く `handle_new_user` がこのテーブルに書き込んでいたため、関数も一緒に直す。適用後に 0002 を再実行すると、テーブルがないため失敗する（変更は取り消される）。
 - `0005_sharing.sql` はパートナー共有。設計はファイル冒頭に書いた。
+- `0006_ai_recognition.sql` はAI認識の1日の回数制限。新しいテーブルと関数を足すだけで、ほかには依存しない。`recognize-item` を使う前に適用する。
 
 **適用の順は、0005 → `invite-signup` のデプロイ → 新しいフロントの公開 → 0004。** 以前のフロントは起動時に `subscriptions` を読むので、新しいフロントの公開より先に 0004 を適用すると、その間アプリを開けなくなる。0005 は 0004 に依存しない。
 
@@ -193,28 +196,38 @@ npx supabase functions deploy invite-signup --no-verify-jwt --project-ref <proje
 - Googleログインの一連の流れと、既存ユーザーの `user_id` が変わらないこと。
 - バックアップの本番での実行と、復元。スクリプトは模擬APIで確認した。
 
-## 次の本命機能: 写真から商品情報を取り込む
+## 本命機能: 写真から商品情報を取り込む
 
-このアプリの核になる構想。服を撮るだけで、登録がほぼ終わる状態を目指す。
+このアプリの核になる機能。服を撮るだけで、登録がほぼ終わる状態を目指す。アイテムの追加・編集の「写真と商品ページ」で、次の順に進む。
 
-1. 写真をAIで認識する（カテゴリ・色・ブランド・特徴）
-2. 該当しそうな商品ページの候補を出す
-3. 本人が候補を選び、内容を確認する
-4. 名前・ブランド・価格・画像を取り込んで保存する
+1. 写真を選んで「AIで認識」を押す。名前・カテゴリ・色・柄・素材・季節・ブランド・フォーマル度の候補が、空いている項目に入る
+2. 認識結果の検索語から、Googleショッピング・楽天市場・ユニクロの検索結果を開き、商品ページを探す
+3. 見つけた商品ページのURLを貼り、「読み取る」で名前・ブランド・価格・画像を取り込む（A6）
+4. 内容を確認して保存する（自動では保存しない）
 
-3と4のうち、URLからの取り込みは A6 で実装した。残りは写真の認識と、候補の提示。
+**使うには設定が要る: [`docs/ai-recognition-setup.md`](docs/ai-recognition-setup.md)**（0006 の適用、`GEMINI_API_KEY` の設定、`recognize-item` のデプロイ）。設定するまでは理由を表示して手入力に進む。デモでは見本の結果を入れるだけで、写真は送信しない。
 
-### 受け皿
+- 「AIで認識」を押したときだけ、縮小した写真を Google の Gemini API に送る。キーは Edge Function の中だけで使う。
+- 利用者ごとに1日20回まで（日本時間）。数えられないときは、上限なしで動かさずに断る。
+- 入力済みの項目は上書きしない。色と季節は、選択済みのものに足す。例外は、AIが入れたままの名前とブランドで、商品ページを読み取ると置き換わる。
+- 特徴タグは、保存するときに `item_tags` へ `source = 'ai'` で入れる。認識し直して保存すると、以前のAIタグと入れ替わる。タグだけ失敗しても、服は保存される。
+- 「Googleレンズで探す」は、保存済みの写真か画像URLがあるときだけ出る。写真のURLが Google に渡る。
+
+### 残っていること
+
+- 商品ページの候補は検索へのリンクまで。商品を自動で絞り込んで並べることはしていない。
+- 保存済みの写真は、選び直さないと認識できない。
+- 実際の Gemini の応答と、Supabase 上での `recognize-item`・`0006` の動作は未検証。
+
+### データの置き場所
 
 | 場所 | 使い道 |
 | --- | --- |
 | `closet_items.original_url` | 取り込み元の商品ページ |
 | `closet_items.name` / `brand_id` / `purchase_price` / `image_url`, `image_path` | 取り込んだ商品情報 |
 | `item_tags.source` / `confidence` | タグの由来（AI・取り込み・手入力）と確信度。`source` の既定値は `ai` なので、AI以外は明示する |
-| `closet_items.embedding`（`vector(1536)`） | 候補の照合や、似た服の検索 |
-| 追加フォーム冒頭の「写真と商品ページ」 | 取り込みの操作がある場所。結果は下の各項目へ入れる |
-
-スキーマの変更なしで始められる見込み。アプリ側は、タグの保存（`SaveItemInput` と `repo.ts` の `saveItem`）を足す必要がある。
+| `closet_items.embedding`（`vector(1536)`） | 未使用。候補の照合や、似た服の検索に使える |
+| `ai_recognition_usage` | AI認識の利用回数。利用者からは直接読み書きできない |
 
 ## 既知の制約
 

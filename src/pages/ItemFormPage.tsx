@@ -1,12 +1,19 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { CloseIcon } from '../components/icons'
 import { ItemImage } from '../components/ItemImage'
 import { ColorDot, Field, SelectWithCurrent, SubHeader } from '../components/parts'
+import { RecognitionSummary } from '../components/RecognitionSummary'
 import { COMMON_COLORS, parseColors, resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
 import { safeHttpUrl } from '../lib/format'
 import { priceInYen } from '../lib/importUrl'
 import { categoryLabel, categoryList, FORMALITY, formalityLabel, SEASONS } from '../lib/labels'
+import {
+  buildLensUrl,
+  fillFromRecognition,
+  type FillRow,
+  type RecognitionResult,
+} from '../lib/recognize'
 import { replaceRoute } from '../lib/router'
 import type { ClosetItem, ItemFields } from '../lib/types'
 import { useHref, useStore } from '../store'
@@ -112,10 +119,67 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     setColorDraft('')
   }
 
+  /** 登録済みのブランドならそれを選び、なければ新しいブランドとして入れる */
+  function chooseBrand(name: string) {
+    const known = data.brands.find((b) => b.name.toLowerCase() === name.toLowerCase())
+    setBrand(known?.name ?? NEW_BRAND)
+    setNewBrand(known ? '' : name)
+    return known?.name ?? name
+  }
+
+  const recognizing = useAction()
+  const [recognized, setRecognized] = useState<{
+    result: RecognitionResult
+    rows: FillRow[]
+  } | null>(null)
+
+  // 通信を待っている間の入力や写真の変更を、結果が届いた時点で見るための控え
+  const brandName = brand === NEW_BRAND ? newBrand : brand
+  const latest = useRef({ values, colors, season, brandName, photo })
+  useEffect(() => {
+    latest.current = { values, colors, season, brandName, photo }
+  })
+
+  // AIが入れた名前とブランド。商品ページのほうが確かなので、本人が直していなければ置き換えてよい
+  const aiGuess = useRef<{ name?: string; brand?: string }>({})
+
+  /** 写真を変えたら、前の写真の認識結果（保存するタグを含む）は捨てる */
+  function changePhoto(next: typeof photo) {
+    setPhoto(next)
+    setRecognized(null)
+    recognizing.clear()
+  }
+
+  /** 写真をAIで読み取り、空いている項目へ入れる。保存はしない */
+  function recognize() {
+    return recognizing.run(async () => {
+      if (!photo && !repo.demo) throw new Error('先に写真を選んでください。')
+      const result = await repo.recognizeItem(photo?.file ?? new File([], 'demo.jpg'))
+      const now = latest.current
+      if (now.photo !== photo) {
+        throw new Error('認識中に写真が変わりました。もう一度「AIで認識」を押してください。')
+      }
+      const { next, rows } = fillFromRecognition(
+        { ...now.values, colors: now.colors, season: now.season, brand: now.brandName },
+        result,
+      )
+      const { name, category, pattern, material, formality } = next
+      setValues((v) => ({ ...v, name, category, pattern, material, formality }))
+      setColors(next.colors)
+      setSeason(next.season)
+      if (name !== now.values.name) aiGuess.current.name = name
+      if (next.brand !== now.brandName) aiGuess.current.brand = chooseBrand(next.brand)
+      setRecognized({ result, rows })
+    })
+  }
+
   const importing = useAction()
   const [imported, setImported] = useState<string | null>(null)
 
-  /** 商品ページを読み取り、フォームへ入れる。すでに入力してある項目は上書きしない */
+  /**
+   * 商品ページを読み取り、フォームへ入れる。すでに入力してある項目は上書きしない。
+   * ただし、AIが推測したままの名前とブランドは置き換える
+   */
   function importPage() {
     setImported(null)
     return importing.run(async () => {
@@ -131,15 +195,17 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       }
       const keys = (Object.keys(found) as (keyof Values)[]).filter((k) => found[k])
       // 待っている間に入力された分も消さないよう、最新の値に対して判断する
+      const guess = { ...aiGuess.current }
       setValues((v) => {
         const next = { ...v }
-        for (const k of keys) if (!next[k].trim()) next[k] = found[k]!
+        for (const k of keys) {
+          if (!next[k].trim() || (k === 'name' && next[k] === guess.name)) next[k] = found[k]!
+        }
         return next
       })
-      if (product.brand && !brand) {
-        const known = data.brands.find((b) => b.name.toLowerCase() === product.brand!.toLowerCase())
-        setBrand(known?.name ?? NEW_BRAND)
-        if (!known) setNewBrand(product.brand)
+      const brandNow = latest.current.brandName
+      if (product.brand && (!brandNow.trim() || brandNow === guess.brand)) {
+        chooseBrand(product.brand)
       }
       const names: [unknown, string][] = [
         [product.name, '名前'],
@@ -171,6 +237,14 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     image_url: orNull(values.image_url),
   }
 
+  // Googleレンズには公開URLのある画像だけを渡せる。選んだばかりの写真にはまだURLがない
+  const publicImage = photo
+    ? null
+    : repo.imageUrl({
+        image_path: previewItem?.image_path ?? null,
+        image_url: orNull(values.image_url),
+      })
+
   async function submit(e: FormEvent) {
     e.preventDefault()
     setError(null)
@@ -188,9 +262,10 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
         id,
         previous: item,
         fields,
-        brandName: brand === NEW_BRAND ? newBrand : brand,
+        brandName,
         photo: photo?.file ?? null,
         removePhoto,
+        aiTags: recognized?.result.tags,
       })
       replaceRoute(link(`/item/${saved.id}`))
     } catch (err) {
@@ -204,8 +279,8 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       <SubHeader title={item ? 'アイテムを編集' : 'アイテムを追加'} back={cancelHref} />
 
       <form className="form" onSubmit={submit} noValidate>
-        {/* 情報の入口をまとめた節。写真からの候補提示を作るときもここに足し、
-            結果を下の各項目へ流し込む（README「次の本命機能」） */}
+        {/* 情報の入口をまとめた節。写真の認識 → 商品ページ探し → URLの読み取り、の順に並べ、
+            結果を下の各項目へ流し込む */}
         <section>
           <h2>写真と商品ページ</h2>
           <div className="photo-row">
@@ -237,7 +312,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
                   accept="image/*"
                   onChange={(e) => {
                     const file = e.target.files?.[0]
-                    if (file) setPhoto({ file, preview: URL.createObjectURL(file) })
+                    if (file) changePhoto({ file, preview: URL.createObjectURL(file) })
                     e.target.value = ''
                   }}
                 />
@@ -246,7 +321,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
                 <button
                   type="button"
                   className="button button-quiet"
-                  onClick={() => (photo ? setPhoto(null) : setRemovePhoto(true))}
+                  onClick={() => (photo ? changePhoto(null) : setRemovePhoto(true))}
                 >
                   {photo ? '選択を取り消す' : '写真を外す'}
                 </button>
@@ -254,6 +329,42 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
               <p className="hint">長辺1200pxに縮小し、位置情報などは取り除いて保存します。</p>
             </div>
           </div>
+
+          <div className="recognize">
+            <button
+              type="button"
+              className="button button-accent button-full"
+              disabled={recognizing.busy || (!photo && !repo.demo)}
+              onClick={recognize}
+            >
+              {recognizing.busy ? '認識しています…' : 'AIで認識'}
+            </button>
+            <p className="hint">
+              {repo.demo
+                ? 'デモでは写真を送信せず、見本の結果を入れます。写真を選ばなくても試せます。'
+                : `${photo ? '' : '写真を選ぶと使えます。'}押すと、縮小した写真がGoogleのGemini APIに送信されます。結果は空いている項目に入り、自動では保存されません。`}
+            </p>
+            {recognizing.error && (
+              <p className="form-error" role="alert">
+                {recognizing.error}
+              </p>
+            )}
+            {recognized && <RecognitionSummary {...recognized} demo={repo.demo} />}
+            {publicImage && (
+              <div className="lens">
+                <a
+                  className="button button-outline button-full"
+                  href={buildLensUrl(publicImage)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Googleレンズで探す
+                </a>
+                <p className="hint">写真のURLをGoogleに渡して似た商品を探します。</p>
+              </div>
+            )}
+          </div>
+
           <div className="field">
             <label className="field-label" htmlFor="page-url">
               商品ページURL
@@ -308,7 +419,11 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
               value={values.category}
               onChange={set('category')}
               empty="選んでください"
-              options={categoryList(data.items).map((c) => [c, categoryLabel(c)])}
+              // AIが選んだ onepiece などは、手持ちの服になくても選択肢に出す
+              options={categoryList([
+                ...data.items,
+                ...(values.category ? [{ category: values.category }] : []),
+              ]).map((c) => [c, categoryLabel(c)])}
             />
           </Field>
 

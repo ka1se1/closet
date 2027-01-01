@@ -1,4 +1,5 @@
 import type { Database } from './database.types'
+import type { AiTag, RecognitionResult } from './recognize'
 
 // image_path は 0002、wear_logs.item_id は 0003 マイグレーションで追加される列。
 // 生成型を再生成した後もそのまま成り立つよう、生成型への交差として補っている。
@@ -62,6 +63,8 @@ export type SaveItemInput = {
   photo: File | null
   /** 保存済みの写真を外す */
   removePhoto: boolean
+  /** AIが付けたタグ。渡すと以前のAIタグと入れ替える。省略すればタグは変えない */
+  aiTags?: AiTag[]
 }
 
 export type Brand = Gen['brands']['Row']
@@ -169,6 +172,8 @@ export interface Repo {
   saveOutfit(input: SaveOutfitInput): Promise<Outfit>
   deleteOutfit(id: string): Promise<void>
   importUrl(url: string): Promise<ImportedProduct>
+  /** 写真から服の特徴を読み取る。デモでは写真を使わず、見本を返す */
+  recognizeItem(photo: File): Promise<RecognitionResult>
   /** 共有は別の画面でだけ使うので、load には含めない（0005 の適用前でもアプリは開く） */
   loadSharing(): Promise<Sharing>
   createInvite(): Promise<Invite>
