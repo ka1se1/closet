@@ -64,7 +64,8 @@ export type SaveItemInput = {
   photo: File | null
   /**
    * 新しくメインにするサイトの画像のURL。Storage に取り込み、保存済みの写真と置き換える。
-   * 取り込めなければ警告を返し、image_url の画像が直接表示される形で保存する
+   * 取り込めなければ警告を返し、image_url の画像が直接表示される形で保存する。
+   * ただし、保存済みの自分の写真があれば、写真を残すため保存せずにエラーにする
    */
   siteImage: string | null
   /** 保存済みの画像を外す */

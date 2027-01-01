@@ -8,8 +8,6 @@ const BY_CODE = new Map([
   ['same_password', '今と同じパスワードは使えません。'],
   ['weak_password', 'パスワードが弱すぎます。もっと長く、推測されにくいものにしてください。'],
   ['otp_expired', 'リンクの有効期限が切れているか、使用済みです。もう一度メールを送ってください。'],
-  ['signup_disabled', 'このGoogleアカウントで使える利用者が見つかりません。登録済みのメールアドレスと同じGoogleアカウントを選ぶか、パスワードでログインしてください。'],
-  ['provider_disabled', 'Googleログインはまだ設定されていません。メールアドレスとパスワードでログインしてください。'],
   ['session_not_found', SESSION_EXPIRED],
   ['PGRST301', SESSION_EXPIRED],
   ['PGRST303', SESSION_EXPIRED],

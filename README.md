@@ -41,7 +41,7 @@ npm run build      # アイコンを作ってから dist/ に出力
 | `src/lib/itemImages.ts` | 画像の候補（自分の写真・サイトの画像）と、メインの決まり方 |
 | `src/lib/recognize.ts` | 認識結果の検証、フォームへの反映、商品ページを探すリンク |
 | `scripts/` | アイコンの生成、バックアップ |
-| `docs/` | AI認識とGoogleログインの設定、バックアップと復元 |
+| `docs/` | AI認識の設定、バックアップと復元 |
 
 `src/lib/database.types.ts` は Supabase の生成ファイル。補足の型は `src/lib/types.ts` に書く。0004・0005 の分（`subscriptions` の削除、`friend_links` の列、`shared_*` ビュー、関数）は適用前に手で書いたので、適用後に再生成して置き換える。
 
@@ -75,6 +75,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0002_s_tier_harde
 - `0004_drop_subscriptions.sql` は、使っていなかった課金用のテーブル `subscriptions` の削除。**行も消えるので、先に `node scripts/backup.mjs` で退避する。** 利用者の作成時に動く `handle_new_user` がこのテーブルに書き込んでいたため、関数も一緒に直す。適用後に 0002 を再実行すると、テーブルがないため失敗する（変更は取り消される）。
 - `0005_sharing.sql` はパートナー共有。設計はファイル冒頭に書いた。
 - `0006_ai_recognition.sql` はAI認識の1日の回数制限。新しいテーブルと関数を足すだけで、ほかには依存しない。`recognize-item` を使う前に適用する。
+- `0007_storage_read_own.sql` は、写真の一覧を本人だけに限る変更。表示は公開URLを通るので影響しない。フロントの公開とは、どちらが先でもよい。
 
 **適用の順は、0005 → `invite-signup` のデプロイ → 新しいフロントの公開 → 0004。** 以前のフロントは起動時に `subscriptions` を読むので、新しいフロントの公開より先に 0004 を適用すると、その間アプリを開けなくなる。0005 は 0004 に依存しない。
 
@@ -94,7 +95,6 @@ npx supabase gen types typescript --project-id <project-ref> > src/lib/database.
 | A4 | 天気からの提案 | コーデタブ >「天気から提案」 |
 | A5 | ホーム画面への追加、アプリ本体のキャッシュ | — |
 | A6 | 商品ページURLの取り込み | アイテムの追加・編集 |
-| A7 | Googleログイン | ログイン画面（要設定: `docs/google-login-setup.md`） |
 | A8 | 統計 | 記録タブ >「統計」 |
 | A9 | バックアップ | `docs/backup.md` |
 
@@ -141,7 +141,7 @@ npx supabase functions deploy import-url --project-ref <project-ref>
 - 利用回数の制限はない。利用者が増えるなら足す。
 - JavaScript で表示を組み立てるサイトや、自動取得を断るサイトは読み取れない。
 - `{ "image_url": "..." }` を渡すと、画像そのものを `application/octet-stream` で返す。宛先の検査・ログイン・時間制限はページと同じ。JPEG・PNG・WebP・GIF・AVIF だけを受け付け、5MBを超えたら切り詰めずにエラーにする。
-- サイトの画像をメインにして保存すると、この機能で取得して Storage に取り込み、`image_url` には元のURLを残す。取得できなければ警告を出し、元サイトの画像を直接表示する形で保存する（元が消えると表示されなくなる）。
+- サイトの画像をメインにして保存すると、この機能で取得して Storage に取り込み、`image_url` には元のURLを残す。取得できなければ警告を出し、元サイトの画像を直接表示する形で保存する（元が消えると表示されなくなる）。ただし、保存済みの自分の写真があるときは、写真を残すため保存を中止する。
 
 ## パートナー共有
 
@@ -165,7 +165,6 @@ npx supabase functions deploy import-url --project-ref <project-ref>
 2. 相手がリンクを開く。
    - ログイン済みなら「承認して共有する」を押す。プロフィールにリンクかコードを貼り付けてもよい。
    - 利用者でなければ、表示名・メールアドレス・パスワードで登録する。登録と同時に承認され、共有が始まる。
-   - Googleでログインしている人は、先にログインしてからリンクを開き直す（Googleから戻るとリンクのURLが失われるため）。
 3. やめるときは、どちらからでもプロフィールの「解除」を押す。`friend_links` の行を消すので、その時点から双方とも読めなくなる。服や記録は消えない。再開には新しい招待が要る。
 
 同じ相手とすでに共有中なら、承認はエラーになり、招待は使われずに残る。別の相手となら何人とでも共有できる。
@@ -196,8 +195,7 @@ npx supabase functions deploy invite-signup --no-verify-jwt --project-ref <proje
 - `0003` で、同時に着用を記録したときの動作。
 - Supabase 上での `import-url` の動作。手元の Deno では実サイトで確認した。Supabase で名前解決のAPIが使えない場合は、Cloudflare の DNS over HTTPS に切り替わる（ホスト名を送る）。
 - Open-Meteo の実際の応答。開発環境のIPが1日の上限に達していたため、応答は模擬データで確認した。
-- iPhone 実機での、ホーム画面への追加・位置情報・ホーム画面版からのGoogleログイン。
-- Googleログインの一連の流れと、既存ユーザーの `user_id` が変わらないこと。
+- iPhone 実機での、ホーム画面への追加・位置情報。
 - バックアップの本番での実行と、復元。スクリプトは模擬APIで確認した。
 
 ## 本命機能: 写真から商品情報を取り込む
@@ -246,7 +244,7 @@ npx supabase functions deploy invite-signup --no-verify-jwt --project-ref <proje
 
 ## 既知の制約
 
-- `item` バケットは public のまま。写真のURLを知っていれば、ログインしなくても閲覧できる。
+- `item` バケットは public のまま。写真の公開URLを知っていれば、ログインしなくても閲覧できる。ファイルの一覧は、本人が自分の分だけを取得できる（0007 の適用後）。
 - AI試着は未実装。`try_ons` のテーブルはあるが、画面はない。
 - 課金やプランの機能はない。以前あったテーブルは 0004 で削除する。
 - アイテムの保存中に通信が切れると、使われない写真が Storage に残ることがある（保存済みの写真を誤って消さないため）。

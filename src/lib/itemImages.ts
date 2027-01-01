@@ -24,6 +24,7 @@ export type ItemImages = {
 const SITE_SUFFIX = '-site.jpg'
 export const imageFileName = (source: ImageSource, now = Date.now()) =>
   `${now}${source === 'site' ? SITE_SUFFIX : '.jpg'}`
+export const isSiteFile = (path: string) => path.endsWith(SITE_SUFFIX)
 
 export const hasMine = (s: ItemImages) => s.photo !== null || s.storedPhoto !== null
 export const hasSite = (s: ItemImages) => safeHttpUrl(s.siteUrl) !== null
@@ -41,7 +42,7 @@ export function initialImages(
 ): ItemImages {
   const path = item?.image_path ?? null
   const url = item?.image_url ?? ''
-  const fromSite = path !== null && path.endsWith(SITE_SUFFIX) && safeHttpUrl(url) !== null
+  const fromSite = path !== null && isSiteFile(path) && safeHttpUrl(url) !== null
   return settle({
     photo: null,
     storedPhoto: fromSite ? null : path,

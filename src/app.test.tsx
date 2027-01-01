@@ -463,13 +463,16 @@ it('画像の選択: サイトの画像をメインにすると、認識も保�
   expect(calls.some((c) => c.path === '/rest/v1/item_tags')).toBe(false)
 })
 
-it('画像の選択: サイトの画像を取り込めなくても保存し、直接表示すると知らせる', async () => {
+const STORED = {
+  id: 'i1', user_id: USER.id, name: 'シャツ', category: 'tops', wear_count: 0,
+  formality: null, temp_min: null, temp_max: null, purchase_price: null,
+  image_path: `${USER.id}/i1/1.jpg`, image_url: 'https://shop.jp/1.jpg', brands: null, item_tags: [],
+}
+
+/** 保存済みの服を編集する。サイトの画像の取り込みは必ず失敗する */
+function editStored(images: { image_path?: string | null; image_url?: string | null } = {}) {
+  const row = { ...STORED, ...images }
   signIn()
-  const row = {
-    id: 'i1', user_id: USER.id, name: 'シャツ', category: 'tops', wear_count: 0,
-    formality: null, temp_min: null, temp_max: null, purchase_price: null,
-    image_path: `${USER.id}/i1/1.jpg`, image_url: 'https://shop.jp/1.jpg', brands: null, item_tags: [],
-  }
   handler = ({ method, path, body }) => {
     if (path === '/functions/v1/import-url') {
       return { status: 422, body: { error: { code: 'refused', message: '断られました。' } } }
@@ -480,18 +483,71 @@ it('画像の選択: サイトの画像を取り込めなくても保存し、�
     }
     return undefined
   }
-  await open('#/item/i1/edit')
+  return open('#/item/i1/edit')
+}
+const patchBody = () => calls.find((c) => c.method === 'PATCH')?.body
+const storageCalls = () =>
+  calls.filter((c) => c.path.startsWith('/storage/')).map((c) => [c.method, c.body])
+
+it('画像の選択: サイトの画像を取り込めなければ、保存を中止して自分の写真を残す', async () => {
+  await editStored()
   await waitForText('自分の写真（保存済み）')
   expect(pressed('自分の写真（保存済み）')).toBe('true')
   await click('サイトの画像をメインにする')
   expect(pageText()).toContain('保存済みの自分の写真は削除され')
+  await fill('ブランド', '(new)')
+  await fill('新しいブランド名', 'ACME')
+  await click('保存する')
+  await waitForText('保存済みの写真は残してあります')
+  expect(window.location.hash).toBe('#/item/i1/edit')
+  // ブランドの追加も含めて、何も書き込まない
+  expect(calls.filter((c) => c.path.startsWith('/rest/') && c.method !== 'GET')).toEqual([])
+  expect(storageCalls()).toEqual([])
+})
+
+it('画像の選択: 保存済みの写真がなければ、取り込めなくても保存し、直接表示すると知らせる', async () => {
+  await editStored({ image_path: null })
+  await waitForText('アイテムを編集')
+  expect(pressed('サイトの画像')).toBe('true')
   await click('保存する')
   await waitForText('取り込めなかったため')
-  expect(calls.find((c) => c.method === 'PATCH')?.body).toMatchObject({
-    image_path: null,
-    image_url: 'https://shop.jp/1.jpg',
-  })
-  expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/storage/'))).toBe(false)
+  expect(patchBody()).toMatchObject({ image_path: null, image_url: 'https://shop.jp/1.jpg' })
+  expect(storageCalls()).toEqual([])
+})
+
+it('画像の選択: 保存済みがサイトの画像なら、別の画像を取り込めなくても保存する', async () => {
+  const image_path = `${USER.id}/i1/1-site.jpg`
+  await editStored({ image_path })
+  await waitForText('アイテムを編集')
+  await fill('画像URL', 'https://shop.jp/2.jpg')
+  await click('保存する')
+  await waitForText('取り込めなかったため')
+  expect(patchBody()).toMatchObject({ image_path: null, image_url: 'https://shop.jp/2.jpg' })
+  expect(storageCalls()).toEqual([['DELETE', { prefixes: [image_path] }]])
+})
+
+it.each([
+  ['写真あり', {}],
+  ['写真なし', { image_path: null, image_url: null }],
+])('編集: 写真を変えなければ image_path を送らず、写真も消さない（%s）', async (_, images) => {
+  await editStored(images)
+  await waitForText('アイテムを編集')
+  await fill('名前', '新しい名前')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(patchBody()).toMatchObject({ name: '新しい名前' })
+  expect(patchBody()).not.toHaveProperty('image_path')
+  expect(storageCalls()).toEqual([])
+})
+
+it('編集: 写真を外すと image_path を空にし、ファイルも消す', async () => {
+  await editStored({ image_url: null })
+  await waitForText('自分の写真（保存済み）')
+  await click('自分の写真を外す')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(patchBody()).toMatchObject({ image_path: null })
+  expect(storageCalls()).toEqual([['DELETE', { prefixes: [STORED.image_path] }]])
 })
 
 it('デモ: 2つの画像候補が並び、切り替えと取り外しを試せる', async () => {
@@ -772,23 +828,6 @@ it('デモ: 見本の候補を選ぶと、通信せずにサイトの画像が�
     expect.arrayContaining(['サンバ OG グレー（見本）', '15400', 'https://shop-a.example/products/samba-og-grey']),
   )
   expect(calls).toEqual([])
-})
-
-it('Googleログイン: 未設定なら、移動せずに知らせる', async () => {
-  handler = ({ path }) =>
-    path === '/auth/v1/settings' ? { body: { external: { google: false } } } : undefined
-  await open('#/')
-  await waitForText('Googleでログイン')
-  await click('Googleでログイン')
-  await waitForText('Googleログインはまだ設定されていません')
-})
-
-it('Googleログイン: 登録のないアカウントで戻ってきたら理由を出し、URLを片付ける', async () => {
-  sessionStorage.setItem('closet:oauth', '1')
-  const error = 'error=access_denied&error_code=signup_disabled&error_description=x'
-  await open(`?${error}#${error}`)
-  await waitForText('利用者が見つかりません')
-  expect(window.location.hash + window.location.search).toBe('')
 })
 
 const CODE = 'aB3_-'.repeat(8)

@@ -2,7 +2,7 @@ import { errorCode } from './errors'
 import { safeHttpUrl } from './format'
 import { toUploadJpeg } from './image'
 import { importErrorMessage, parseImported, siteImageErrorMessage } from './importUrl'
-import { imageFileName, type ImageSource } from './itemImages'
+import { imageFileName, isSiteFile, type ImageSource } from './itemImages'
 import { parseProducts, productsErrorMessage, toProductQuery } from './products'
 import { parseRecognition,recognizeErrorMessage, toBase64, type AiTag } from './recognize'
 import { isUuid, newInviteCode } from './sharing'
@@ -208,15 +208,23 @@ export function createSupabaseRepo(userId: string): Repo {
     },
 
     async saveItem({ id, previous, fields, brandName, photo, siteImage, removePhoto, aiTags }) {
-      const brand_id = await resolveBrand(brandName)
       const oldPath = previous?.image_path ?? null
       const site = siteImage ? await prepareSiteImage(siteImage) : null
+      // 自分の写真は取り直せないことがあるので、代わりの画像がないまま消さない。何も書き込まずに中止する
+      if (siteImage && !site && oldPath && !isSiteFile(oldPath)) {
+        throw new Error(
+          'サイトの画像を取り込めませんでした。保存済みの写真は残してあります。時間をおいて試すか、自分の写真をメインにして保存してください。',
+        )
+      }
+      const brand_id = await resolveBrand(brandName)
       let newPath: string | null = null
       if (site) newPath = await uploadImage(site.file, id, 'site', site.jpeg)
       else if (photo) newPath = await uploadImage(photo, id, 'mine')
+      // 写真を変えないときは image_path を送らない。古い画面から保存しても、ほかの端末で
+      // 変えた写真を消さないため。外す写真がもともとないときも、変えていないものとして扱う
+      const imageChanged = !previous || !!photo || !!siteImage || (removePhoto && oldPath !== null)
       // サイトの画像を取り込めなかったときは image_path を空にし、image_url の画像を表示させる
-      const keepOld = !removePhoto && !siteImage
-      const values = { ...fields, brand_id, image_path: newPath ?? (keepOld ? oldPath : null) }
+      const values = { ...fields, brand_id, ...(imageChanged && { image_path: newPath }) }
 
       const table = supabase.from('closet_items')
       // 新規は upsert。応答だけ失われた保存を再送しても重複エラーにならない
@@ -249,7 +257,7 @@ export function createSupabaseRepo(userId: string): Repo {
           'サイトの画像は取り込めなかったため、元のサイトから直接表示します。元が消えると表示されなくなります。',
         )
       }
-      if (oldPath && oldPath !== values.image_path && !(await removeObject(oldPath))) {
+      if (imageChanged && oldPath && oldPath !== newPath && !(await removeObject(oldPath))) {
         problems.push('以前の写真ファイルは削除できませんでした。')
       }
       let item_tags: SelectedItem['item_tags'] = data.item_tags
