@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { errorMessage } from '../lib/errors'
 import { dateKey } from '../lib/format'
+import { createRevision, needsReload } from '../lib/refresh'
 import type { AppData, Repo } from '../lib/types'
 import { applyCounters, mergeLogs } from '../lib/wear'
 import { StoreContext, useToast, type Store } from '../store'
@@ -13,11 +14,17 @@ export function StoreProvider({ repo, email, onLogout, children }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [pendingFavorites] = useState(() => new Set<string>())
+  const loadedAt = useRef<number | null>(null)
+  const [revision] = useState(createRevision)
 
   useEffect(() => {
     let active = true
     repo.load().then(
-      (d) => active && setData(d),
+      (d) => {
+        if (!active) return
+        loadedAt.current = Date.now()
+        setData(d)
+      },
       (e) => active && setError(errorMessage(e)),
     )
     return () => {
@@ -25,9 +32,38 @@ export function StoreProvider({ repo, email, onLogout, children }: Props) {
     }
   }, [repo, attempt])
 
+  // 画面に戻ったとき、時間がたっていれば読み直す。ほかの端末での変更を取り込むため
+  useEffect(() => {
+    let active = true
+    let loading = false
+    const refresh = async () => {
+      if (document.visibilityState !== 'visible' || loading || !needsReload(loadedAt.current)) return
+      loading = true
+      const before = revision.current()
+      try {
+        const fresh = await repo.load()
+        // 待っている間に保存などがあれば、それより古いかもしれないので捨てる
+        if (active && revision.current() === before && pendingFavorites.size === 0) {
+          loadedAt.current = Date.now()
+          setData(fresh)
+        }
+      } catch {
+        // 今の表示のまま使える。次に戻ってきたときにまた試す
+      } finally {
+        loading = false
+      }
+    }
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      active = false
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [repo, pendingFavorites, revision])
+
   const update = useCallback((fn: (d: AppData) => AppData) => {
+    revision.bump()
     setData((d) => d && fn(d))
-  }, [])
+  }, [revision])
 
   const store = useMemo<Store | null>(() => {
     if (!data) return null
@@ -53,6 +89,7 @@ export function StoreProvider({ repo, email, onLogout, children }: Props) {
           toast(errorMessage(e))
         } finally {
           pendingFavorites.delete(item.id)
+          update((d) => d) // 途中で始まった読み直しに、古い値で戻されないようにする
         }
       },
 

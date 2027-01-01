@@ -33,7 +33,10 @@ function lookRows(count: number): number {
   return count <= 3 ? Math.max(count - 1, 1) : Math.ceil((count - 1) / 2)
 }
 
-/** shared は共有された服。自分の服ではないので、詳細へのリンクにしない */
+/**
+ * shared を渡すと、その中から服を探し、詳細へのリンクにせず表示だけにする。
+ * 共有された服のほか、移動すると入力が消えるコーデ作成中のプレビューで使う
+ */
 export function Look({ parts, shared }: { parts: Part[]; shared?: LookItem[] }) {
   const { items, missing } = useLook(parts, shared)
   const link = useHref()

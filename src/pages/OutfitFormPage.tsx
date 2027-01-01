@@ -3,12 +3,15 @@ import { CheckIcon } from '../components/icons'
 import { ItemImage } from '../components/ItemImage'
 import { Look } from '../components/Look'
 import { Field, SubHeader } from '../components/parts'
+import { sameValue } from '../lib/changes'
 import { categoryLabel, categoryList, slotOf } from '../lib/labels'
 import { replaceRoute } from '../lib/router'
 import type { Outfit } from '../lib/types'
 import { useHref, useStore } from '../store'
 import { useAction } from '../useAction'
+import { useUnsavedGuard } from '../useUnsavedGuard'
 
+/** outfit は開いた時点のもの。一覧を読み直しても差し替えない（Shell で固定している） */
 export function OutfitFormPage({ outfit }: { outfit: Outfit | null }) {
   const { data, saveOutfit } = useStore()
   const link = useHref()
@@ -18,6 +21,11 @@ export function OutfitFormPage({ outfit }: { outfit: Outfit | null }) {
   const [selected, setSelected] = useState(() => outfit?.items.map((i) => i.item_id) ?? [])
   const [category, setCategory] = useState<string | null>(null)
   const { busy, error, run } = useAction()
+  const releaseGuard = useUnsavedGuard(
+    !sameValue(outfit?.name, name) ||
+      !sameValue(outfit?.scene, scene) ||
+      !sameValue(outfit?.items.map((i) => i.item_id), selected),
+  )
 
   const visible = data.items.filter((i) => category === null || i.category === category)
   const toggle = (itemId: string) =>
@@ -44,6 +52,7 @@ export function OutfitFormPage({ outfit }: { outfit: Outfit | null }) {
         score: outfit?.score ?? null,
         items: selected.map(withRole),
       })
+      releaseGuard()
       replaceRoute(link('/outfits'))
     })
   }
@@ -75,7 +84,10 @@ export function OutfitFormPage({ outfit }: { outfit: Outfit | null }) {
           <h2>服を選ぶ（{selected.length}点）</h2>
           {selected.length > 0 && (
             <div>
-              <Look parts={selected.map((itemId) => ({ id: itemId, role: withRole(itemId).role }))} />
+              <Look
+                parts={selected.map((itemId) => ({ id: itemId, role: withRole(itemId).role }))}
+                shared={data.items}
+              />
             </div>
           )}
           <div className="category-tabs" role="group" aria-label="カテゴリ">

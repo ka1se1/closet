@@ -1,3 +1,4 @@
+import { changedFields, sameValue } from './changes'
 import { errorCode } from './errors'
 import { safeHttpUrl } from './format'
 import { toUploadJpeg } from './image'
@@ -13,6 +14,8 @@ import {
   type AppData,
   type Brand,
   type ClosetItem,
+  type ItemFields,
+  type Outfit,
   type Partner,
   type Repo,
 } from './types'
@@ -22,6 +25,8 @@ const BUCKET = 'item'
 // embedding(1536次元) を毎回取らないよう、列を明示する
 const ITEM_SELECT =
   'id,user_id,name,brand_id,category,colors,pattern,material,season,size,formality,temp_min,temp_max,image_url,image_path,original_url,purchase_price,purchase_date,purchase_place,wear_count,last_worn_at,favorite,created_at,brands(name),item_tags(tag,source)'
+
+const OUTFIT_SELECT = '*,outfit_items(item_id,role)'
 
 type SelectedItem = Omit<ClosetItem, 'brand_name' | 'tags'> & {
   brands: { name: string } | null
@@ -49,6 +54,20 @@ export function createSupabaseRepo(userId: string): Repo {
   // AI認識と保存で、同じサイトの画像を何度も取得しないための控え（直近の1枚）
   let siteFile: { url: string; file: File } | null = null
 
+  /**
+   * ログインが切れた状態で読むと、エラーにならず0件になる（RLS）。
+   * 「服が1点もない」「行が消えた」と取り違えないよう、先に確かめる
+   */
+  async function requireSession() {
+    const { data, error } = await supabase.auth.getSession()
+    if (error) throw error
+    if (!data.session) {
+      throw new Error(
+        'ログインの状態を確認できませんでした。電波の状態を確認して、もう一度お試しください。',
+      )
+    }
+  }
+
   async function removeObject(path: string): Promise<boolean> {
     const { data, error } = await supabase.storage.from(BUCKET).remove([path])
     return !error && data.length > 0
@@ -62,6 +81,36 @@ export function createSupabaseRepo(userId: string): Repo {
       .eq('user_id', userId)
       .in('id', itemIds)
     return error ? null : data
+  }
+
+  /** 保存の直前の行。ほかの端末で削除されていればエラーにする */
+  async function readItem(id: string): Promise<SelectedItem> {
+    await requireSession()
+    const { data, error } = await supabase
+      .from('closet_items')
+      .select(ITEM_SELECT)
+      .eq('id', id)
+      .eq('user_id', userId)
+      .maybeSingle()
+    if (error) throw error
+    if (!data) throw new Error('この服は、ほかの端末などで削除されています。変更は保存していません。')
+    return data
+  }
+
+  /** readItem のコーデ版 */
+  async function readOutfit(id: string) {
+    await requireSession()
+    const { data, error } = await supabase
+      .from('outfits')
+      .select(OUTFIT_SELECT)
+      .eq('id', id)
+      .eq('user_id', userId)
+      .maybeSingle()
+    if (error) throw error
+    if (!data) {
+      throw new Error('このコーデは、ほかの端末などで削除されています。変更は保存していません。')
+    }
+    return data
   }
 
   async function resolveBrand(input: string): Promise<string | null> {
@@ -138,6 +187,7 @@ export function createSupabaseRepo(userId: string): Repo {
     demo: false,
 
     async load(): Promise<AppData> {
+      await requireSession()
       const newestFirst = { ascending: false }
       const [items, brandRows, outfits, recs, profile, logs] = await Promise.all([
         supabase
@@ -148,7 +198,7 @@ export function createSupabaseRepo(userId: string): Repo {
         supabase.from('brands').select('id,name').order('name'),
         supabase
           .from('outfits')
-          .select('*,outfit_items(item_id,role)')
+          .select(OUTFIT_SELECT)
           .eq('user_id', userId)
           .order('created_at', newestFirst),
         supabase
@@ -208,37 +258,62 @@ export function createSupabaseRepo(userId: string): Repo {
     },
 
     async saveItem({ id, previous, fields, brandName, photo, siteImage, removePhoto, aiTags }) {
+      // 開いたままの古い画面からの保存に備え、今の行を先に読む。消えていたら何も書き込まない
+      const current = previous && (await readItem(id))
       const oldPath = previous?.image_path ?? null
-      const site = siteImage ? await prepareSiteImage(siteImage) : null
+      const currentPath = current?.image_path ?? null
+
+      // 保存済みの画像がなく、URLも変えていない。画像は変えていないが、取り込みはあらためて試す。
+      // その間にほかの端末で画像が変わっていれば、そちらを残して何もしない
+      const sameSite = !!previous && !oldPath && sameValue(siteImage, previous.image_url)
+      const skipSite =
+        sameSite && (currentPath !== null || !sameValue(current?.image_url, previous.image_url))
+      const siteUrl = skipSite ? null : siteImage
+      const site = siteUrl ? await prepareSiteImage(siteUrl) : null
       // 自分の写真は取り直せないことがあるので、代わりの画像がないまま消さない。何も書き込まずに中止する
-      if (siteImage && !site && oldPath && !isSiteFile(oldPath)) {
+      if (siteUrl && !site && currentPath && !isSiteFile(currentPath)) {
         throw new Error(
           'サイトの画像を取り込めませんでした。保存済みの写真は残してあります。時間をおいて試すか、自分の写真をメインにして保存してください。',
         )
       }
-      const brand_id = await resolveBrand(brandName)
+      const brandChanged = !previous || !sameValue(previous.brand_name, brandName)
+      const brand_id = brandChanged ? await resolveBrand(brandName) : null
       let newPath: string | null = null
       if (site) newPath = await uploadImage(site.file, id, 'site', site.jpeg)
       else if (photo) newPath = await uploadImage(photo, id, 'mine')
       // 写真を変えないときは image_path を送らない。古い画面から保存しても、ほかの端末で
-      // 変えた写真を消さないため。外す写真がもともとないときも、変えていないものとして扱う
-      const imageChanged = !previous || !!photo || !!siteImage || (removePhoto && oldPath !== null)
-      // サイトの画像を取り込めなかったときは image_path を空にし、image_url の画像を表示させる
-      const values = { ...fields, brand_id, ...(imageChanged && { image_path: newPath }) }
+      // 変えた写真を消さないため。外す写真がもともとないときや、ほかの端末で別の写真に
+      // 替わっていたときも、変えていないものとして扱う
+      const imageChanged =
+        !previous ||
+        !!photo ||
+        (!!siteUrl && (!sameSite || site !== null)) ||
+        (removePhoto && oldPath !== null && oldPath === currentPath)
+      const values = {
+        // 変えた項目だけを送り、ほかの端末で変えた項目を古い値に戻さない
+        ...(previous && changedFields<ItemFields>(previous, fields)),
+        ...(brandChanged && { brand_id }),
+        // サイトの画像を取り込めなかったときは image_path を空にし、image_url の画像を表示させる
+        ...(imageChanged && { image_path: newPath }),
+        // 取り込んだ画像と、その元のURLを食い違わせない
+        ...(siteUrl && !sameSite && { image_url: fields.image_url }),
+      }
 
       const table = supabase.from('closet_items')
       // 新規は upsert。応答だけ失われた保存を再送しても重複エラーにならない
-      const { data, error } = previous
+      const { data, error } = !current
         ? await table
-            .update(values)
-            .eq('id', id)
-            .eq('user_id', userId)
+            .upsert({ ...fields, ...values, id, user_id: userId })
             .select(ITEM_SELECT)
             .single()
-        : await table
-            .upsert({ ...values, id, user_id: userId })
-            .select(ITEM_SELECT)
-            .single()
+        : Object.keys(values).length === 0
+          ? { data: current, error: null } // 空の更新は0件扱いでエラーになるので送らない
+          : await table
+              .update(values)
+              .eq('id', id)
+              .eq('user_id', userId)
+              .select(ITEM_SELECT)
+              .single()
 
       if (error) {
         // DBが明確に拒否したときだけ写真を片付ける。通信断では保存済みの可能性があり、
@@ -252,12 +327,14 @@ export function createSupabaseRepo(userId: string): Repo {
       uploaded = null
 
       const problems: string[] = []
-      if (siteImage && !site) {
+      if (siteUrl && !site) {
         problems.push(
           'サイトの画像は取り込めなかったため、元のサイトから直接表示します。元が消えると表示されなくなります。',
         )
       }
-      if (imageChanged && oldPath && oldPath !== newPath && !(await removeObject(oldPath))) {
+      // 消すのは、この画面が知っていて、直前まで使われていたファイルだけ
+      const replaced = imageChanged && oldPath === currentPath && oldPath !== newPath
+      if (replaced && oldPath && !(await removeObject(oldPath))) {
         problems.push('以前の写真ファイルは削除できませんでした。')
       }
       let item_tags: SelectedItem['item_tags'] = data.item_tags
@@ -362,37 +439,49 @@ export function createSupabaseRepo(userId: string): Repo {
     },
 
     async saveOutfit({ id, previous, items, ...fields }) {
+      const current = previous && (await readOutfit(id))
+      // 服もほかの列も、この画面で変えた分だけを送る
+      const changed = previous ? changedFields<typeof fields>(previous, fields) : fields
+      const has = (list: Outfit['items'], itemId: string) => list.some((i) => i.item_id === itemId)
+      const before = previous?.items ?? []
+      const addedItems = items.filter((i) => !has(before, i.item_id))
+      const removedIds = before.map((i) => i.item_id).filter((itemId) => !has(items, itemId))
+
       const table = () => supabase.from('outfits')
-      const { data, error } = previous
-        ? await table().update(fields).eq('id', id).eq('user_id', userId).select('*').single()
-        : await table()
+      const { data, error } = !current
+        ? await table()
             .upsert({ ...fields, id, user_id: userId, ai_generated: false })
             .select('*')
             .single()
+        : Object.keys(changed).length === 0
+          ? { data: current, error: null }
+          : await table().update(changed).eq('id', id).eq('user_id', userId).select('*').single()
       if (error) throw error
 
       // 追加してから外す。途中で失敗しても、服が足りないコーデにはならない
-      const added = await supabase.from('outfit_items').upsert(
-        items.map((i) => ({ ...i, outfit_id: id })),
-        { onConflict: 'outfit_id,item_id', ignoreDuplicates: true },
-      )
-      if (added.error) {
-        // 新規なら、服のない空のコーデを残さない
-        if (!previous) await table().delete().eq('id', id).eq('user_id', userId)
-        throw added.error
+      if (addedItems.length > 0) {
+        const added = await supabase.from('outfit_items').upsert(
+          addedItems.map((i) => ({ ...i, outfit_id: id })),
+          { onConflict: 'outfit_id,item_id', ignoreDuplicates: true },
+        )
+        if (added.error) {
+          // 新規なら、服のない空のコーデを残さない
+          if (!previous) await table().delete().eq('id', id).eq('user_id', userId)
+          throw added.error
+        }
       }
-      const removed = (previous?.items ?? [])
-        .map((i) => i.item_id)
-        .filter((itemId) => !items.some((i) => i.item_id === itemId))
-      if (removed.length > 0) {
+      if (removedIds.length > 0) {
         const res = await supabase
           .from('outfit_items')
           .delete()
           .eq('outfit_id', id)
-          .in('item_id', removed)
+          .in('item_id', removedIds)
         if (res.error) throw res.error
       }
-      return { ...data, items }
+      // ほかの端末で足した服は残っているので、画面にも出す
+      const { outfit_items = [], ...row } = { ...current, ...data }
+      const kept = outfit_items.filter((i) => !removedIds.includes(i.item_id))
+      return { ...row, items: [...kept, ...addedItems.filter((i) => !has(kept, i.item_id))] }
     },
 
     async deleteOutfit(id) {

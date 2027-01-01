@@ -3,6 +3,7 @@ import { CloseIcon } from '../components/icons'
 import { ImageChoices } from '../components/ImageChoices'
 import { ColorDot, Field, SelectWithCurrent, SubHeader } from '../components/parts'
 import { RecognitionSummary } from '../components/RecognitionSummary'
+import { hasChanges, sameValue } from '../lib/changes'
 import { COMMON_COLORS, parseColors, resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
 import { safeHttpUrl } from '../lib/format'
@@ -12,6 +13,7 @@ import {
   initialImages,
   removeMine,
   removeSite,
+  sameImages,
   sameMain,
   setPhoto,
   setSiteUrl,
@@ -30,6 +32,7 @@ import { replaceRoute } from '../lib/router'
 import type { ClosetItem, ImportedProduct, ItemFields } from '../lib/types'
 import { useHref, useStore } from '../store'
 import { useAction } from '../useAction'
+import { useUnsavedGuard } from '../useUnsavedGuard'
 
 const NEW_BRAND = '(new)'
 const text = (v: string | number | null | undefined) => (v === null || v === undefined ? '' : String(v))
@@ -99,6 +102,7 @@ function toFields(v: Values, colors: string[], season: string[], imageUrl: strin
   }
 }
 
+/** item は開いた時点のもの。一覧を読み直しても差し替えない（Shell で固定している） */
 export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const { data, repo, saveItem } = useStore()
   const link = useHref()
@@ -320,6 +324,19 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     applyProduct(product, url, pageRead)
   }
 
+  // AIの認識や商品ページから入った内容も、保存するまでは未保存として扱う
+  const releaseGuard = useUnsavedGuard(
+    hasChanges(initialValues(item), values) ||
+      !sameValue(item?.colors, colors) ||
+      !sameValue([...(item?.season ?? [])].sort(), [...season].sort()) ||
+      !sameValue(item?.brand_name, brand) ||
+      !sameValue(newBrand, '') ||
+      !sameValue(colorDraft, '') ||
+      !sameImages(initialImages(item), images) ||
+      recognized !== null ||
+      imported !== null,
+  )
+
   const cancelHref = item ? link(`/item/${item.id}`) : link('/')
   const mainLabel =
     images.main === 'mine' ? '自分の写真' : images.main === 'site' ? 'サイトの画像' : null
@@ -349,10 +366,10 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     setError(null)
     let fields: ItemFields
     try {
-      // 確定前の色入力も取りこぼさない
+      // 確定前の色入力も取りこぼさない。なければ、変えていない色を書き換えないようそのまま渡す
       fields = toFields(
         values,
-        parseColors([...colors, colorDraft].join(',')),
+        colorDraft.trim() ? parseColors([...colors, colorDraft].join(',')) : colors,
         season,
         images.siteUrl,
       )
@@ -370,6 +387,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
         ...toSaveImages(images),
         aiTags: recognized?.result.tags,
       })
+      releaseGuard()
       replaceRoute(link(`/item/${saved.id}`))
     } catch (err) {
       setError(errorMessage(err))

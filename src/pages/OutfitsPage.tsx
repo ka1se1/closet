@@ -5,7 +5,7 @@ import { ConfirmDialog, Segments, WearAction } from '../components/parts'
 import { errorMessage } from '../lib/errors'
 import { dateKey, formatDate, formatLongDate } from '../lib/format'
 import { recommendationLabel } from '../lib/labels'
-import { parsePayload } from '../lib/recommendation'
+import { isTodayRecommendation, parsePayload } from '../lib/recommendation'
 import type { Outfit, Recommendation } from '../lib/types'
 import { outfitWear } from '../lib/wear'
 import { useHref, useStore, useToast } from '../store'
@@ -14,19 +14,23 @@ import { useAction } from '../useAction'
 export function OutfitsPage() {
   const { outfits, recommendations } = useStore().data
   const link = useHref()
-  const [latest, ...earlier] = recommendations
+  // 新しい順に並んでいるので、最初に見つかったものが今日の最新
+  const today = recommendations.find((r) => isTodayRecommendation(r))
+  const earlier = recommendations.filter((r) => r !== today)
   return (
     <div className="outfits">
       <OutfitSegments active="list" />
-      {latest ? (
-        <RecommendationCard rec={latest} latest />
+      {today ? (
+        <RecommendationCard rec={today} today />
       ) : (
-        <>
+        <div className="outfit">
           <header className="closet-header">
             <h1 className="outfit-title">コーデ</h1>
           </header>
-          <p className="outfit-empty">まだ提案はありません。</p>
-        </>
+          <a className="button button-accent button-full" href={link('/outfits/suggest')}>
+            天気から提案を見る
+          </a>
+        </div>
       )}
 
       <section>
@@ -68,12 +72,14 @@ export function OutfitSegments({ active }: { active: 'list' | 'suggest' }) {
   )
 }
 
-function RecommendationCard({ rec, latest = false }: { rec: Recommendation; latest?: boolean }) {
+function RecommendationCard({ rec, today = false }: { rec: Recommendation; today?: boolean }) {
   const { setAccepted } = useStore()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const p = parsePayload(rec.payload)
-  const Title = latest ? 'h1' : 'h3'
+  const Title = today ? 'h1' : 'h3'
+  // 過ぎた日の提案を「今日のコーデ」と呼ばない
+  const title = rec.type === 'today' && !today ? 'その日のコーデ' : recommendationLabel(rec.type)
 
   async function decide(accepted: boolean) {
     if (rec.accepted === accepted) return
@@ -88,11 +94,11 @@ function RecommendationCard({ rec, latest = false }: { rec: Recommendation; late
   }
 
   return (
-    <article className={latest ? 'outfit outfit-latest' : 'outfit'}>
+    <article className={today ? 'outfit outfit-latest' : 'outfit'}>
       <header className="closet-header">
         <div>
           <p className="owner">{formatLongDate(rec.created_at)}</p>
-          <Title className="outfit-title">{recommendationLabel(rec.type)}</Title>
+          <Title className="outfit-title">{title}</Title>
         </div>
         {(p.score !== null || p.matchRate !== null) && (
           <p className="score">
@@ -106,7 +112,7 @@ function RecommendationCard({ rec, latest = false }: { rec: Recommendation; late
         )}
       </header>
       <p className="look-label">
-        {rec.type === 'today' ? 'TODAY’S LOOK' : 'LOOK'}
+        {today ? 'TODAY’S LOOK' : 'LOOK'}
         <span>AIおすすめ</span>
       </p>
       <Look parts={p.itemIds.map((id) => ({ id, role: p.roles.get(id) }))} />

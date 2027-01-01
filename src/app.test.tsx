@@ -51,6 +51,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   document.body.innerHTML = ''
   localStorage.clear()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -110,6 +111,7 @@ async function goTo(hash: string) {
 }
 
 it('デモ: 一覧・検索・詳細・コーデを閲覧でき、書き込みは案内だけ出す', async () => {
+  vi.setSystemTime('2027-01-01T03:00:00Z') // 見本の「今日のコーデ」を作った日
   await open('#/demo')
   await waitForText('デモ表示中')
   expect(document.querySelectorAll('.card')).toHaveLength(9)
@@ -469,9 +471,14 @@ const STORED = {
   image_path: `${USER.id}/i1/1.jpg`, image_url: 'https://shop.jp/1.jpg', brands: null, item_tags: [],
 }
 
-/** 保存済みの服を編集する。サイトの画像の取り込みは必ず失敗する */
-function editStored(images: { image_path?: string | null; image_url?: string | null } = {}) {
-  const row = { ...STORED, ...images }
+const countGets = (path: string) => calls.filter((c) => c.method === 'GET' && c.path === path).length
+
+/**
+ * 保存済みの服を編集する。サイトの画像の取り込みは必ず失敗する。
+ * latest は、画面を開いたあとにほかの端末で変わった行。null なら削除された
+ */
+function editStored(images: Partial<typeof STORED> | object = {}, latest?: object | null) {
+  const opened = { ...STORED, ...images }
   signIn()
   handler = ({ method, path, body }) => {
     if (path === '/functions/v1/import-url') {
@@ -479,12 +486,17 @@ function editStored(images: { image_path?: string | null; image_url?: string | n
     }
     if (path.startsWith('/storage/')) return { body: [{ name: 'x' }] }
     if (path === '/rest/v1/closet_items') {
+      const changed = latest !== undefined && countGets(path) > 1
+      if (changed && latest === null) return { body: [] }
+      const row = changed ? { ...opened, ...latest } : opened
       return { body: method === 'PATCH' ? { ...row, ...(body as object) } : [row] }
     }
     return undefined
   }
   return open('#/item/i1/edit')
 }
+const writes = () =>
+  calls.filter((c) => /^\/(rest|storage)\//.test(c.path) && c.method !== 'GET')
 const patchBody = () => calls.find((c) => c.method === 'PATCH')?.body
 const storageCalls = () =>
   calls.filter((c) => c.path.startsWith('/storage/')).map((c) => [c.method, c.body])
@@ -509,9 +521,11 @@ it('画像の選択: 保存済みの写真がなければ、取り込めなく�
   await editStored({ image_path: null })
   await waitForText('アイテムを編集')
   expect(pressed('サイトの画像')).toBe('true')
+  await fill('名前', '新しい名前')
   await click('保存する')
   await waitForText('取り込めなかったため')
-  expect(patchBody()).toMatchObject({ image_path: null, image_url: 'https://shop.jp/1.jpg' })
+  // 画像は変えていないので、image_path も image_url も送らない
+  expect(patchBody()).toEqual({ name: '新しい名前' })
   expect(storageCalls()).toEqual([])
 })
 
@@ -548,6 +562,353 @@ it('編集: 写真を外すと image_path を空にし、ファイルも消す',
   await waitForText('着用回数')
   expect(patchBody()).toMatchObject({ image_path: null })
   expect(storageCalls()).toEqual([['DELETE', { prefixes: [STORED.image_path] }]])
+})
+
+it('古い画面: 変えた項目だけを送り、ほかの端末で変えた項目は新しい値を表示する', async () => {
+  await editStored({ colors: ['紺', 'ネイビー'] }, { name: '別端末の名前', material: '綿' })
+  await waitForText('アイテムを編集')
+  await fill('サイズ', 'L')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(patchBody()).toEqual({ size: 'L' })
+  expect(pageText()).toContain('別端末の名前')
+})
+
+it('古い画面: 何も変えずに保存したら、何も書き込まない', async () => {
+  await editStored()
+  await waitForText('アイテムを編集')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(writes()).toEqual([])
+})
+
+it('古い画面: ブランドは、名前を変えたときだけ送る', async () => {
+  await editStored({ brand_id: 'b1', brands: { name: 'ACME' } })
+  await waitForText('アイテムを編集')
+  await fill('ブランド', '')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(patchBody()).toEqual({ brand_id: null })
+})
+
+it('古い画面: 服がほかの端末で消えていたら、理由を出して何も書き込まない', async () => {
+  await editStored({}, null)
+  await waitForText('アイテムを編集')
+  await fill('ブランド', '(new)')
+  await fill('新しいブランド名', 'ACME')
+  await choosePhoto()
+  await click('保存する')
+  await waitForText('ほかの端末などで削除されています')
+  expect(window.location.hash).toBe('#/item/i1/edit')
+  expect(writes()).toEqual([])
+})
+
+it('古い画面: 写真なし・画像URLありで開いていても、別の端末で足した写真を残す', async () => {
+  await editStored({ image_path: null }, { image_path: `${USER.id}/i1/2.jpg` })
+  await waitForText('アイテムを編集')
+  await fill('名前', '新しい名前')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(patchBody()).toEqual({ name: '新しい名前' })
+  expect(calls.some((c) => c.path === '/functions/v1/import-url')).toBe(false)
+  expect(storageCalls()).toEqual([])
+})
+
+it('古い画面: 写真を差し替えても、別の端末が入れた新しいファイルは消さない', async () => {
+  await editStored({}, { image_path: `${USER.id}/i1/2.jpg` })
+  await waitForText('アイテムを編集')
+  await choosePhoto()
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(patchBody()).toEqual({ image_path: expect.stringMatching(/\/i1\/\d+\.jpg$/) })
+  expect(storageCalls().map(([method]) => method)).toEqual(['POST'])
+})
+
+it('古い画面: コーデも変えた分だけを送り、別の端末で足した服を消さない', async () => {
+  signIn()
+  const items = ['i1', 'i2', 'i3', 'i4'].map((id) => ({ ...STORED, id, name: `服${id}` }))
+  const row = {
+    id: 'o1', user_id: USER.id, name: '街歩き', scene: '休日', weather: null, reason: null, score: null,
+    ai_generated: false, created_at: '2026-12-20T03:00:00Z',
+  }
+  const member = (item_id: string) => ({ item_id, role: 'top' })
+  let gone = false
+  handler = ({ method, path, body }) => {
+    if (path === '/rest/v1/closet_items') return { body: items }
+    if (path !== '/rest/v1/outfits') return undefined
+    if (method === 'PATCH') return { body: { ...row, scene: '別端末のシーン', ...(body as object) } }
+    if (countGets(path) === 1) return { body: [{ ...row, outfit_items: [member('i1'), member('i2')] }] }
+    if (gone) return { body: [] }
+    return {
+      body: [{ ...row, scene: '別端末のシーン', outfit_items: ['i1', 'i2', 'i4'].map(member) }],
+    }
+  }
+  await open('#/outfits/o1/edit')
+  await waitForText('コーデを編集')
+  await fill('コーデの名前', '新しい名前')
+  await click('服i2を選ぶ')
+  await click('服i3を選ぶ')
+  gone = true
+  await click('保存する')
+  await waitForText('このコーデは、ほかの端末などで削除されています')
+  expect(writes()).toEqual([])
+
+  gone = false
+  await click('保存する')
+  await waitForText('マイコーデ')
+  expect(writes().map((c) => [c.method, c.path, c.body])).toEqual([
+    ['PATCH', '/rest/v1/outfits', { name: '新しい名前' }],
+    ['POST', '/rest/v1/outfit_items', [{ item_id: 'i3', role: 'top', outfit_id: 'o1' }]],
+    ['DELETE', '/rest/v1/outfit_items', null],
+  ])
+  await click('新しい名前')
+  expect(pageText()).toContain('別端末のシーン')
+  const look = [...document.querySelector('.look')!.children].map((a) => a.getAttribute('aria-label'))
+  expect(look).toEqual(['服i1', '服i4', '服i3'])
+})
+
+/** 画面に戻ってきたことにする */
+const comeBack = () =>
+  act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await new Promise((r) => setTimeout(r, 20))
+  })
+const loads = () => countGets('/rest/v1/ai_recommendations')
+const MINUTE = 60_000
+
+it('読み直し: 5分以上たって戻ると最新にする。失敗しても今の表示を保ち、次に試す', async () => {
+  signIn()
+  let name = 'シャツ'
+  let fail = false
+  handler = ({ path }) => {
+    if (path !== '/rest/v1/closet_items') return undefined
+    return fail ? { status: 400, body: { message: 'x' } } : { body: [{ ...STORED, name }] }
+  }
+  const start = Date.now()
+  await open('#/')
+  await waitForText('シャツ')
+  name = '別端末の名前'
+  vi.setSystemTime(start + 4 * MINUTE)
+  await comeBack()
+  expect(loads()).toBe(1)
+
+  vi.setSystemTime(start + 6 * MINUTE)
+  fail = true
+  await comeBack()
+  expect(loads()).toBe(2)
+  expect(pageText()).toContain('シャツ')
+
+  fail = false
+  await comeBack()
+  await waitForText('別端末の名前')
+  await comeBack()
+  expect(loads()).toBe(3)
+})
+
+it('読み直し: 編集中に値が変わったり行が消えたりしても、入力を保ち、変えた項目だけを送る', async () => {
+  signIn()
+  let rows: object[] = [STORED]
+  handler = ({ method, path, body }) => {
+    if (path !== '/rest/v1/closet_items') return undefined
+    return { body: method === 'PATCH' ? { ...rows[0], ...(body as object) } : rows }
+  }
+  const start = Date.now()
+  await open('#/item/i1/edit')
+  await waitForText('アイテムを編集')
+  await fill('サイズ', 'L')
+
+  rows = []
+  vi.setSystemTime(start + 6 * MINUTE)
+  await comeBack()
+  expect(loads()).toBe(2)
+  expect(inputValues()).toEqual(expect.arrayContaining(['シャツ', 'L']))
+  await click('保存する')
+  await waitForText('ほかの端末などで削除されています')
+
+  rows = [{ ...STORED, name: '別端末の名前' }]
+  vi.setSystemTime(start + 12 * MINUTE)
+  await comeBack()
+  expect(loads()).toBe(3)
+  expect(inputValues()).toEqual(expect.arrayContaining(['シャツ', 'L']))
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(patchBody()).toEqual({ size: 'L' })
+  expect(pageText()).toContain('別端末の名前')
+})
+
+it('読み直し: 待っている間に保存したら、それより古い結果で戻さない', async () => {
+  signIn()
+  let release = () => {}
+  const start = Date.now()
+  handler = ({ method, path }) => {
+    if (path !== '/rest/v1/closet_items') return undefined
+    return { body: method === 'PATCH' ? { id: 'i1' } : [{ ...STORED, favorite: false }] }
+  }
+  await open('#/')
+  await waitForText('シャツ')
+  const respond = window.fetch
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const res = await respond(input, init)
+    if (String(input).includes('ai_recommendations')) await new Promise<void>((r) => (release = r))
+    return res
+  })
+  vi.setSystemTime(start + 6 * MINUTE)
+  await comeBack()
+  expect(loads()).toBe(2)
+  await click('シャツをお気に入りに登録')
+  await act(async () => {
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+  })
+  expect(document.querySelector('.heart')?.getAttribute('aria-pressed')).toBe('true')
+})
+
+it('読み直し: デモでは、試した内容が残る', async () => {
+  const start = Date.now()
+  await open('#/demo/item/demo-9')
+  await waitForText('今日着た')
+  await click('今日着た')
+  await waitForText('着用回数1回')
+  vi.setSystemTime(start + 6 * MINUTE)
+  await comeBack()
+  expect(pageText()).toContain('着用回数1回')
+})
+
+/** 確認には answer で答える */
+function stubConfirm(answer: boolean) {
+  const confirm = vi.fn(() => answer)
+  vi.stubGlobal('confirm', confirm)
+  return confirm
+}
+/** 再読み込みやタブを閉じる操作で、ブラウザが確認を出すか */
+const warnsOnUnload = () => {
+  const e = new Event('beforeunload', { cancelable: true })
+  window.dispatchEvent(e)
+  return e.defaultPrevented
+}
+
+it.each([
+  ['アイテム', '#/demo/new', '名前'],
+  ['コーデ', '#/demo/outfits/new', 'コーデの名前'],
+])('離脱の確認: 未保存の変更があるときだけ確認する（%s）', async (_, hash, label) => {
+  let confirm = stubConfirm(false)
+  await open(hash)
+  await waitForText('キャンセル')
+  expect(warnsOnUnload()).toBe(false)
+  await click('記録')
+  await waitFor(() => expect(window.location.hash).toBe('#/demo/log'))
+  expect(confirm).not.toHaveBeenCalled()
+
+  await goTo(hash)
+  await fill(label, 'テスト')
+  expect(warnsOnUnload()).toBe(true)
+  for (const link of ['記録', '戻る', 'キャンセル']) await click(link)
+  expect(confirm).toHaveBeenCalledTimes(3)
+  expect(window.location.hash).toBe(hash)
+  expect(inputValues()).toContain('テスト')
+
+  // 元に戻せば、変更なしとして扱う
+  await fill(label, '')
+  expect(warnsOnUnload()).toBe(false)
+  await fill(label, 'テスト')
+
+  confirm = stubConfirm(true)
+  await click('記録')
+  await waitFor(() => expect(window.location.hash).toBe('#/demo/log'))
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(warnsOnUnload()).toBe(false)
+})
+
+it('離脱の確認: AIが入れた内容も未保存とみなし、外部リンクと同じ画面へのリンクでは確認しない', async () => {
+  const confirm = stubConfirm(false)
+  await open('#/demo/new')
+  await waitForText('見本の結果を入れます')
+  await click('AIで認識')
+  await waitForText('認識結果の見本')
+  expect(warnsOnUnload()).toBe(true)
+  await act(async () => document.querySelector<HTMLElement>('.search-links a')!.click())
+  await click('アイテムを追加')
+  expect(confirm).not.toHaveBeenCalled()
+  await click('記録')
+  expect(confirm).toHaveBeenCalledTimes(1)
+})
+
+it('離脱の確認: 保存に成功したら確認せずに移動する', async () => {
+  const confirm = stubConfirm(false)
+  await editStored()
+  await waitForText('アイテムを編集')
+  await fill('名前', '新しい名前')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(window.location.hash).toBe('#/item/i1')
+
+  await goTo('#/demo/outfits/new')
+  await waitForText('コーデを作る')
+  await click('袴を選ぶ')
+  await click('保存する')
+  await waitForText('コーデを保存しました')
+  expect(window.location.hash).toBe('#/demo/outfits')
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('コーデ作成: プレビューの服はリンクにしない', async () => {
+  await open('#/demo/outfits/new')
+  await waitForText('コーデを作る')
+  await click('袴を選ぶ')
+  expect(document.querySelector('.look')?.children).toHaveLength(1)
+  expect(document.querySelector('.look a')).toBeNull()
+})
+
+/** 提案だけがあるコーデタブを開く */
+async function openOutfits(recs: { id: string; type: string; created_at: string }[]) {
+  signIn()
+  handler = ({ path, method }) => {
+    if (path !== '/rest/v1/ai_recommendations') return undefined
+    if (method === 'PATCH') return { body: { id: recs[0].id } }
+    return { body: recs.map((r) => ({ ...r, user_id: USER.id, accepted: null, reason: `理由${r.id}`, payload: {} })) }
+  }
+  await open('#/outfits')
+  await waitForText('マイコーデ')
+}
+const daysAgo = (n: number) => {
+  const d = new Date()
+  d.setDate(d.getDate() - n)
+  return d.toISOString()
+}
+const suggestLink = () =>
+  [...document.querySelectorAll('a')].find((a) => a.textContent === '天気から提案を見る')
+const heading = () => document.querySelector('h1')?.textContent
+const earlierText = () =>
+  [...document.querySelectorAll('section')].find((s) => s.textContent?.startsWith('これまでの提案'))
+    ?.textContent
+
+it('コーデタブ: 今日の提案は先頭に出す。今日作った旅行の提案は先頭に出さない', async () => {
+  await openOutfits([
+    { id: 'A', type: 'trip', created_at: daysAgo(0) },
+    { id: 'B', type: 'today', created_at: daysAgo(0) },
+  ])
+  expect(heading()).toBe('今日のコーデ')
+  expect(document.querySelector('.outfit-latest')?.textContent).toContain('理由B')
+  expect(suggestLink()).toBeUndefined()
+  expect(earlierText()).toContain('理由A')
+  expect(earlierText()).not.toContain('理由B')
+})
+
+it('コーデタブ: 昨日の提案は「これまでの提案」に入れ、天気からの提案へ案内する', async () => {
+  await openOutfits([{ id: 'A', type: 'today', created_at: daysAgo(1) }])
+  expect(heading()).toBe('コーデ')
+  expect(pageText()).not.toContain('今日のコーデ')
+  expect(earlierText()).toContain('理由A')
+  expect(suggestLink()?.getAttribute('href')).toBe('#/outfits/suggest')
+  await click('採用')
+  await waitFor(() => expect(patchBody()).toEqual({ accepted: true }))
+})
+
+it('コーデタブ: 提案が1つもなくても、天気からの提案へ案内する', async () => {
+  await openOutfits([])
+  expect(heading()).toBe('コーデ')
+  expect(suggestLink()).toBeDefined()
+  expect(earlierText()).toBeUndefined()
 })
 
 it('デモ: 2つの画像候補が並び、切り替えと取り外しを試せる', async () => {

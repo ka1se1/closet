@@ -72,7 +72,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0002_s_tier_harde
 
 - `0003_wear_tracking.sql` は着用記録。適用方法は 0002 と同じ。設計と限界はファイル冒頭に書いた。
 
-- `0004_drop_subscriptions.sql` は、使っていなかった課金用のテーブル `subscriptions` の削除。**行も消えるので、先に `node scripts/backup.mjs` で退避する。** 利用者の作成時に動く `handle_new_user` がこのテーブルに書き込んでいたため、関数も一緒に直す。適用後に 0002 を再実行すると、テーブルがないため失敗する（変更は取り消される）。
+- `0004_drop_subscriptions.sql` は、使っていなかった課金用のテーブル `subscriptions` の削除。**行も消えるので、先に `node scripts/backup.mjs --with-user-map` で退避する。** 利用者の作成時に動く `handle_new_user` がこのテーブルに書き込んでいたため、関数も一緒に直す。適用後に 0002 を再実行すると、テーブルがないため失敗する（変更は取り消される）。
 - `0005_sharing.sql` はパートナー共有。設計はファイル冒頭に書いた。
 - `0006_ai_recognition.sql` はAI認識の1日の回数制限。新しいテーブルと関数を足すだけで、ほかには依存しない。`recognize-item` を使う前に適用する。
 - `0007_storage_read_own.sql` は、写真の一覧を本人だけに限る変更。表示は公開URLを通るので影響しない。フロントの公開とは、どちらが先でもよい。
@@ -96,7 +96,7 @@ npx supabase gen types typescript --project-id <project-ref> > src/lib/database.
 | A5 | ホーム画面への追加、アプリ本体のキャッシュ | — |
 | A6 | 商品ページURLの取り込み | アイテムの追加・編集 |
 | A8 | 統計 | 記録タブ >「統計」 |
-| A9 | バックアップ | `docs/backup.md` |
+| A9 | バックアップ（標準は `node scripts/backup.mjs --with-user-map`。GitHub Actions では実行しない） | `docs/backup.md` |
 
 ### 着用記録
 

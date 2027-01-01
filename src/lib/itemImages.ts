@@ -73,6 +73,13 @@ export function sameMain(a: ItemImages, b: ItemImages): boolean {
   return a.photo === b.photo && (a.photo !== null || a.storedPhoto === b.storedPhoto)
 }
 
+/** 候補とメインの選択が、どちらも同じか */
+export const sameImages = (a: ItemImages, b: ItemImages) =>
+  a.photo?.file === b.photo?.file &&
+  a.storedPhoto === b.storedPhoto &&
+  a.siteUrl.trim() === b.siteUrl.trim() &&
+  a.main === b.main
+
 /** 保存のときに渡す内容。メインに選ばなかった写真は渡さない */
 export function toSaveImages(
   s: ItemImages,

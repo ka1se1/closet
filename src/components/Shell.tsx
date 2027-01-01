@@ -101,7 +101,6 @@ function CurrentPage({
   onLogout: () => void
 }) {
   const { data } = useStore()
-  const link = useHref()
 
   switch (route.page) {
     case 'closet':
@@ -113,11 +112,8 @@ function CurrentPage({
       return <SuggestPage />
     case 'outfit-new':
       return <OutfitFormPage key="new" outfit={null} />
-    case 'outfit-edit': {
-      const outfit = data.outfits.find((o) => o.id === route.id)
-      if (!outfit) break
-      return <OutfitFormPage key={outfit.id} outfit={outfit} />
-    }
+    case 'outfit-edit':
+      return <OutfitEdit key={route.id} id={route.id} />
     case 'log':
       return <LogPage />
     case 'stats':
@@ -130,17 +126,40 @@ function CurrentPage({
       return <InviteAcceptPage key={route.code} code={route.code} />
     case 'new':
       return <ItemFormPage key="new" item={null} />
-    case 'item':
-    case 'edit': {
+    case 'edit':
+      return <ItemEdit key={route.id} id={route.id} />
+    case 'item': {
       const item = data.items.find((i) => i.id === route.id)
       if (!item) break
-      return route.page === 'item' ? (
-        <ItemPage key={item.id} item={item} />
-      ) : (
-        <ItemFormPage key={item.id} item={item} />
-      )
+      return <ItemPage key={item.id} item={item} />
     }
   }
+  return <NotFound />
+}
+
+/**
+ * 最初に見つかったものを持ち続ける。編集中に一覧を読み直しても、比べる元が新しい値に
+ * 替わったり（ほかの端末の変更を、古い値で上書きしてしまう）、消えた行のフォームが
+ * 入力ごと閉じたりしないようにするため
+ */
+function useFirstFound<T>(found: T | undefined): T | undefined {
+  const [first, setFirst] = useState(found)
+  if (!first && found) setFirst(found)
+  return first ?? found
+}
+
+function ItemEdit({ id }: { id: string }) {
+  const item = useFirstFound(useStore().data.items.find((i) => i.id === id))
+  return item ? <ItemFormPage item={item} /> : <NotFound />
+}
+
+function OutfitEdit({ id }: { id: string }) {
+  const outfit = useFirstFound(useStore().data.outfits.find((o) => o.id === id))
+  return outfit ? <OutfitFormPage outfit={outfit} /> : <NotFound />
+}
+
+function NotFound() {
+  const link = useHref()
   return (
     <div className="empty">
       <p>ページが見つかりませんでした。</p>

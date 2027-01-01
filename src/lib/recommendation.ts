@@ -2,7 +2,7 @@ import { resolveColor } from './colors'
 import type { Json } from './database.types'
 import { daysSince } from './format'
 import { seasonKeys, slotOf, type Slot } from './labels'
-import type { ClosetItem } from './types'
+import type { ClosetItem, Recommendation } from './types'
 import type { Weather } from './weather'
 
 export type ParsedRecommendation = {
@@ -37,6 +37,12 @@ export function parsePayload(payload: Json | null): ParsedRecommendation {
     reason: str(p.reason),
   }
 }
+
+/** 今日（端末の日付）に作られた「今日のコーデ」か。旅行など、ほかの種類は含めない */
+export const isTodayRecommendation = (
+  rec: Pick<Recommendation, 'type' | 'created_at'>,
+  now = new Date(),
+) => rec.type === 'today' && daysSince(rec.created_at, now) === 0
 
 // ---------------------------------------------------------------- ルールベースの提案
 //
