@@ -1,6 +1,15 @@
 import { createContext, useContext } from 'react'
 import { href } from './lib/router'
-import type { AppData, ClosetItem, Profile, Repo, SaveItemInput } from './lib/types'
+import type {
+  AppData,
+  ClosetItem,
+  Outfit,
+  Profile,
+  Repo,
+  SaveItemInput,
+  SaveOutfitInput,
+  WearLog,
+} from './lib/types'
 
 export type Store = {
   repo: Repo
@@ -13,6 +22,11 @@ export type Store = {
   deleteItem(item: ClosetItem): Promise<void>
   setAccepted(id: string, accepted: boolean): Promise<void>
   saveProfile(profile: Profile): Promise<void>
+  /** 今日着たものとして記録する */
+  logWear(itemIds: string[], outfitId?: string): Promise<void>
+  deleteWear(logs: WearLog[]): Promise<void>
+  saveOutfit(input: SaveOutfitInput): Promise<Outfit>
+  deleteOutfit(id: string): Promise<void>
 }
 
 export const StoreContext = createContext<Store | null>(null)

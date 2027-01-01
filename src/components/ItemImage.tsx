@@ -1,11 +1,11 @@
 import { useState, type CSSProperties } from 'react'
 import { garmentTone, resolveColor } from '../lib/colors'
-import type { ClosetItem } from '../lib/types'
+import type { ItemLook } from '../lib/types'
 import { useStore } from '../store'
 import { Garment } from './Garment'
 
 /** 写真がない（または読み込めない）ときは、アイテムの色で塗ったシルエットを出す */
-export function ItemImage({ item, eager = false }: { item: ClosetItem; eager?: boolean }) {
+export function ItemImage({ item, eager = false }: { item: ItemLook; eager?: boolean }) {
   const url = useStore().repo.imageUrl(item)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const colors = (item.colors ?? []).map((c) => resolveColor(c).hex)

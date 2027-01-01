@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from 'react'
 import { BackIcon } from '../components/icons'
 import { ItemImage } from '../components/ItemImage'
-import { ColorDot, ConfirmDialog, FavoriteButton } from '../components/parts'
+import { ColorDot, ConfirmDialog, FavoriteButton, WearAction } from '../components/parts'
 import { resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
 import {
   costPerWear,
+  dateKey,
   formatDate,
   formatPrice,
   formatTempRange,
@@ -18,7 +19,8 @@ import type { ClosetItem } from '../lib/types'
 import { useHref, useStore } from '../store'
 
 export function ItemPage({ item }: { item: ClosetItem }) {
-  const { deleteItem } = useStore()
+  const { data, deleteItem, logWear, deleteWear } = useStore()
+  const todayLog = data.wearLogs.find((l) => l.item_id === item.id && l.worn_on === dateKey())
   const link = useHref()
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -113,6 +115,12 @@ export function ItemPage({ item }: { item: ClosetItem }) {
             </div>
           </dl>
 
+          <WearAction
+            done={todayLog !== undefined}
+            onWear={() => logWear([item.id])}
+            onUndo={todayLog ? () => deleteWear([todayLog]) : null}
+          />
+
           <dl className="specs">
             {specs.map(
               ([label, value]) =>
@@ -146,7 +154,7 @@ export function ItemPage({ item }: { item: ClosetItem }) {
       {confirming && (
         <ConfirmDialog
           title="このアイテムを削除しますか？"
-          body={`「${item.name || '名前なし'}」と写真を削除します。元に戻せません。`}
+          body={`「${item.name || '名前なし'}」と写真、着用の記録を削除します。元に戻せません。`}
           confirmLabel="削除する"
           busy={busy}
           error={error}

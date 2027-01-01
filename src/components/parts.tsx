@@ -1,8 +1,88 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { resolveColor } from '../lib/colors'
+import { errorMessage } from '../lib/errors'
 import type { ClosetItem } from '../lib/types'
-import { useStore } from '../store'
-import { BackIcon, HeartIcon } from './icons'
+import { useHref, useStore, useToast } from '../store'
+import { BackIcon, CheckIcon, HeartIcon } from './icons'
+
+/** 同じタブの中で画面を切り替えるリンク */
+export function Segments<K extends string>({
+  label,
+  active,
+  options,
+}: {
+  label: string
+  active: K
+  options: [key: K, label: string, path: string][]
+}) {
+  const link = useHref()
+  return (
+    <nav className="segments" aria-label={label}>
+      {options.map(([key, text, path]) => (
+        <a key={key} href={link(path)} aria-current={key === active ? 'page' : undefined}>
+          {text}
+        </a>
+      ))}
+    </nav>
+  )
+}
+
+/** 「今日着た」ボタン。記録したあとは、その場で取り消せる */
+export function WearAction({
+  done,
+  onWear,
+  onUndo,
+}: {
+  done: boolean
+  onWear: () => Promise<void>
+  /** null なら、ここでは取り消せない（ほかの操作で記録された分） */
+  onUndo: (() => Promise<void>) | null
+}) {
+  const toast = useToast()
+  const link = useHref()
+  const [busy, setBusy] = useState(false)
+  async function run(action: () => Promise<void>) {
+    setBusy(true)
+    try {
+      await action()
+    } catch (e) {
+      toast(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (!done) {
+    return (
+      <div className="wear-action">
+        <button
+          type="button"
+          className="button button-full"
+          disabled={busy}
+          onClick={() => run(onWear)}
+        >
+          {busy ? '記録しています…' : '今日着た'}
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div className="wear-action wear-done">
+      <p>
+        <CheckIcon />
+        今日の着用を記録済み
+      </p>
+      {onUndo ? (
+        <button type="button" className="text-link" disabled={busy} onClick={() => run(onUndo)}>
+          取り消す
+        </button>
+      ) : (
+        <a className="text-link" href={link('/log')}>
+          記録を見る
+        </a>
+      )}
+    </div>
+  )
+}
 
 export function ColorDot({ color }: { color: string }) {
   const { hex } = resolveColor(color)
@@ -95,6 +175,7 @@ export function ConfirmDialog({
   title,
   body,
   confirmLabel,
+  busyLabel = '削除しています…',
   busy,
   error,
   onConfirm,
@@ -103,6 +184,7 @@ export function ConfirmDialog({
   title: string
   body: string
   confirmLabel: string
+  busyLabel?: string
   busy: boolean
   error: string | null
   onConfirm: () => void
@@ -136,7 +218,7 @@ export function ConfirmDialog({
           キャンセル
         </button>
         <button type="button" className="button button-accent" disabled={busy} onClick={onConfirm}>
-          {busy ? '削除しています…' : confirmLabel}
+          {busy ? busyLabel : confirmLabel}
         </button>
       </div>
     </dialog>

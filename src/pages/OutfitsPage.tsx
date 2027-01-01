@@ -1,20 +1,23 @@
-import { useState, type CSSProperties } from 'react'
+import { useState } from 'react'
 import { CheckIcon } from '../components/icons'
-import { ItemImage } from '../components/ItemImage'
+import { Look, OutfitLook, OutfitThumb } from '../components/Look'
+import { ConfirmDialog, Segments, WearAction } from '../components/parts'
 import { errorMessage } from '../lib/errors'
-import { formatDate, formatLongDate } from '../lib/format'
-import { lookOrder, recommendationLabel } from '../lib/labels'
+import { dateKey, formatDate, formatLongDate } from '../lib/format'
+import { recommendationLabel } from '../lib/labels'
 import { parsePayload } from '../lib/recommendation'
-import type { ClosetItem, Outfit, Recommendation } from '../lib/types'
+import type { Outfit, Recommendation } from '../lib/types'
+import { outfitWear } from '../lib/wear'
 import { useHref, useStore, useToast } from '../store'
-
-type Part = { id: string; role?: string | null }
+import { useAction } from '../useAction'
 
 export function OutfitsPage() {
   const { outfits, recommendations } = useStore().data
+  const link = useHref()
   const [latest, ...earlier] = recommendations
   return (
     <div className="outfits">
+      <OutfitSegments active="list" />
       {latest ? (
         <RecommendationCard rec={latest} latest />
       ) : (
@@ -27,7 +30,12 @@ export function OutfitsPage() {
       )}
 
       <section>
-        <h2 className="section-title">マイコーデ</h2>
+        <div className="section-head">
+          <h2 className="section-title">マイコーデ</h2>
+          <a className="text-link" href={link('/outfits/new')}>
+            コーデを作る
+          </a>
+        </div>
         {outfits.length > 0 ? (
           <MyOutfits outfits={outfits} />
         ) : (
@@ -47,66 +55,16 @@ export function OutfitsPage() {
   )
 }
 
-/** クローゼットにあるものだけを、アウター → トップス → ボトムス → 靴の順に返す */
-function useLook(parts: Part[]): { items: ClosetItem[]; missing: number } {
-  const { items } = useStore().data
-  const found = parts.flatMap(({ id, role }) => {
-    const item = items.find((i) => i.id === id)
-    return item ? [{ item, order: lookOrder(role || item.category) }] : []
-  })
-  return {
-    items: found.sort((a, b) => a.order - b.order).map((f) => f.item),
-    missing: parts.length - found.length,
-  }
-}
-
-/** 先頭を縦長の大きいマス、残りを右側の2列に並べる。余った1つは横いっぱいに広げる */
-function cellStyle(index: number, count: number): CSSProperties {
-  const rows = lookRows(count)
-  if (index === 0) return count === 1 ? { gridColumn: '1 / -1' } : { gridRow: `1 / span ${rows}` }
-  const wide = count <= 3 || (index === count - 1 && count % 2 === 0)
-  return wide ? { gridColumn: '2 / 4' } : {}
-}
-
-function lookRows(count: number): number {
-  return count <= 3 ? Math.max(count - 1, 1) : Math.ceil((count - 1) / 2)
-}
-
-function Look({ parts }: { parts: Part[] }) {
-  const { items, missing } = useLook(parts)
-  const link = useHref()
+export function OutfitSegments({ active }: { active: 'list' | 'suggest' }) {
   return (
-    <>
-      {items.length > 0 && (
-        <>
-          <div
-            className="look"
-            style={{ '--look-rows': Math.max(lookRows(items.length), 2) } as CSSProperties}
-          >
-            {items.map((item, i) => (
-              <a
-                key={item.id}
-                href={link(`/item/${item.id}`)}
-                aria-label={item.name || '名前なし'}
-                style={cellStyle(i, items.length)}
-              >
-                <ItemImage item={item} />
-                <span className="look-number">{i + 1}</span>
-              </a>
-            ))}
-          </div>
-          <ol className="look-names">
-            {items.map((item, i) => (
-              <li key={item.id}>
-                <i>{i + 1}</i>
-                {item.name || '名前なし'}
-              </li>
-            ))}
-          </ol>
-        </>
-      )}
-      {missing > 0 && <p className="hint">ほか{missing}点は、クローゼットにありません。</p>}
-    </>
+    <Segments
+      label="コーデの表示"
+      active={active}
+      options={[
+        ['list', 'コーデ一覧', '/outfits'],
+        ['suggest', '天気から提案', '/outfits/suggest'],
+      ]}
+    />
   )
 }
 
@@ -205,21 +163,12 @@ function MyOutfits({ outfits }: { outfits: Outfit[] }) {
   )
 }
 
-const outfitParts = (outfit: Outfit): Part[] =>
-  outfit.items.map((i) => ({ id: i.item_id, role: i.role }))
-
-function OutfitThumb({ outfit }: { outfit: Outfit }) {
-  const { items } = useLook(outfitParts(outfit))
-  return (
-    <span className="my-outfit-thumb">
-      {items.slice(0, 3).map((item) => (
-        <ItemImage key={item.id} item={item} />
-      ))}
-    </span>
-  )
-}
-
 function OutfitDetail({ outfit }: { outfit: Outfit }) {
+  const { data, logWear, deleteWear, deleteOutfit } = useStore()
+  const link = useHref()
+  const { complete, own } = outfitWear(outfit, data.wearLogs, dateKey())
+  const [confirming, setConfirming] = useState(false)
+  const removal = useAction()
   const meta = [formatDate(outfit.created_at), outfit.scene, outfit.weather].filter(Boolean)
   return (
     <article className="outfit">
@@ -236,8 +185,46 @@ function OutfitDetail({ outfit }: { outfit: Outfit }) {
           </p>
         )}
       </header>
-      <Look parts={outfitParts(outfit)} />
+      <OutfitLook outfit={outfit} />
       {outfit.reason && <p className="reason">{outfit.reason}</p>}
+      {outfit.items.length > 0 && (
+        <WearAction
+          done={complete || own.length > 0}
+          onWear={() =>
+            logWear(
+              outfit.items.map((i) => i.item_id),
+              outfit.id,
+            )
+          }
+          onUndo={own.length > 0 ? () => deleteWear(own) : null}
+        />
+      )}
+      <div className="button-row">
+        <button
+          type="button"
+          className="button button-outline"
+          onClick={() => {
+            removal.clear()
+            setConfirming(true)
+          }}
+        >
+          削除
+        </button>
+        <a className="button button-outline" href={link(`/outfits/${outfit.id}/edit`)}>
+          編集
+        </a>
+      </div>
+      {confirming && (
+        <ConfirmDialog
+          title="このコーデを削除しますか？"
+          body={`「${outfit.name || '名前のないコーデ'}」を削除します。服と、服ごとの着用記録は残ります。`}
+          confirmLabel="削除する"
+          busy={removal.busy}
+          error={removal.error}
+          onConfirm={() => removal.run(() => deleteOutfit(outfit.id))}
+          onClose={() => setConfirming(false)}
+        />
+      )}
     </article>
   )
 }

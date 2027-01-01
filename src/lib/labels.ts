@@ -20,6 +20,24 @@ export function seasonLabel(season: string): string {
   return SEASONS.find(([v]) => v === season)?.[1] ?? season
 }
 
+const SEASON_ALIASES = new Map([
+  ...SEASONS.flatMap(([v, label]): [string, string][] => [
+    [v, v],
+    [label, v],
+  ]),
+  ['fall', 'autumn'],
+])
+
+/** 表記ゆれ（fall、冬、オールシーズンなど）をそろえた季節。読めない値は捨てる */
+export function seasonKeys(seasons: string[] | null): string[] {
+  const keys = (seasons ?? []).flatMap((raw) => {
+    const s = raw.trim().toLowerCase()
+    if (/^(all|オール|通年)/.test(s)) return SEASONS.map(([v]) => v)
+    return SEASON_ALIASES.get(s) ?? []
+  })
+  return [...new Set(keys)]
+}
+
 /** 「春・秋」。四季すべてなら「オールシーズン」、未設定なら空文字 */
 export function seasonsLabel(seasons: string[]): string {
   if (SEASONS.every(([v]) => seasons.includes(v))) return 'オールシーズン'
@@ -47,10 +65,31 @@ export function recommendationLabel(type: string | null): string {
   return (type && REC_TYPES.get(type)) || type || 'おすすめ'
 }
 
+export type Slot = 'outer' | 'top' | 'onepiece' | 'bottom' | 'shoes'
+
+const SLOTS = new Map<string, Slot>([
+  ['outer', 'outer'],
+  ['tops', 'top'],
+  ['top', 'top'],
+  ['bottoms', 'bottom'],
+  ['bottom', 'bottom'],
+  ['shoes', 'shoes'],
+  ['onepiece', 'onepiece'],
+  ['one-piece', 'onepiece'],
+  ['dress', 'onepiece'],
+  ['ワンピース', 'onepiece'],
+])
+
+/** コーデでの役割。小物など、組み合わせの骨組みに入らないものは null */
+export function slotOf(category: string): Slot | null {
+  return SLOTS.get(category.trim().toLowerCase()) ?? null
+}
+
 const LOOK_ORDER = new Map([
   ['outer', 0],
   ['top', 1],
   ['tops', 1],
+  ['onepiece', 1],
   ['bottom', 2],
   ['bottoms', 2],
   ['shoes', 3],

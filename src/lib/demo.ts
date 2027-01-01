@@ -1,5 +1,16 @@
 import { DemoError } from './errors'
-import type { AppData, ClosetItem, Outfit, Repo } from './types'
+import { newInviteCode } from './sharing'
+import type {
+  AppData,
+  ClosetItem,
+  Invite,
+  Outfit,
+  PartnerCloset,
+  Repo,
+  SharedItem,
+  WearLog,
+} from './types'
+import { mergeLogs, recount, type WearBase } from './wear'
 
 // アイテム名・カテゴリ・色はデザインモックに合わせた実物の名前。
 // 着用回数・最終着用日・価格・スコアなどの数値は、モック用の仮の値。
@@ -53,28 +64,68 @@ const BRAZIL = 'demo-6'
 const WHITE_SNEAKERS = 'demo-7'
 
 const items: ClosetItem[] = [
-  item(SHIRT, '白オックスフォードシャツ', 'tops', ['白'], 1, { favorite: true }),
+  item(SHIRT, '白オックスフォードシャツ', 'tops', ['白'], 1, {
+    favorite: true,
+    season: ['spring', 'autumn', 'winter'],
+    formality: 3,
+    purchase_price: 7900,
+    created_at: '2026-06-01T00:00:00Z',
+  }),
   item(SAMBA, 'サンバOG', 'shoes', ['グレー'], 12, {
     favorite: true,
     brand_id: 'demo-brand-1',
     brand_name: 'adidas',
     season: ['spring', 'summer', 'autumn', 'winter'],
+    formality: 2,
     last_worn_at: '2026-12-30',
     purchase_price: 15400,
   }),
   item(COAT, 'グレーウールコート', 'outer', ['グレー'], 4, {
     material: 'ウール',
     season: ['winter'],
+    formality: 4,
     last_worn_at: '2026-12-28',
+    purchase_price: 32000,
   }),
-  item(PANTS, 'ネイビーテーパードパンツ', 'bottoms', ['ネイビー'], 6, { last_worn_at: '2026-12-31' }),
+  item(PANTS, 'ネイビーテーパードパンツ', 'bottoms', ['ネイビー'], 6, {
+    formality: 3,
+    last_worn_at: '2026-12-31',
+    purchase_price: 5990,
+  }),
   item(PSG, 'PSG ジョーダン アンセムジャケット', 'outer', ['黒', '白'], 5, {
     last_worn_at: '2026-12-27',
   }),
   item(BRAZIL, 'ブラジル代表2026 ユニフォーム', 'tops', ['黄色'], 3, { last_worn_at: '2026-12-26' }),
-  item(WHITE_SNEAKERS, '白レザースニーカー', 'shoes', ['白'], 2, { material: 'レザー' }),
-  item('demo-8', 'カルバンクライン ボンバージャケット', 'outer', ['黒', '白'], 1),
-  item('demo-9', '袴', 'tops', ['黒'], 0),
+  item(WHITE_SNEAKERS, '白レザースニーカー', 'shoes', ['白'], 2, {
+    material: 'レザー',
+    formality: 3,
+    last_worn_at: '2026-08-20',
+    purchase_price: 9800,
+    created_at: '2026-04-10T00:00:00Z',
+  }),
+  item('demo-8', 'カルバンクライン ボンバージャケット', 'outer', ['黒', '白'], 1, {
+    last_worn_at: '2026-10-05',
+  }),
+  item('demo-9', '袴', 'tops', ['黒'], 0, { created_at: '2026-05-01T00:00:00Z' }),
+]
+
+const wear = (id: string, worn_on: string, item_id: string | null, outfit_id: string | null = null): WearLog => ({
+  id: `demo-log-${id}`,
+  worn_on,
+  item_id,
+  outfit_id,
+  created_at: `${worn_on}T00:00:00Z`,
+})
+
+// 着用回数のうち、直近の一部だけを記録として持たせる
+const wearLogs: WearLog[] = [
+  wear('1', '2026-12-31', PANTS),
+  wear('2', '2026-12-30', SAMBA),
+  wear('3', '2026-12-28', COAT),
+  wear('4', '2026-12-26', BRAZIL, 'demo-outfit-1'),
+  wear('5', '2026-12-26', PANTS, 'demo-outfit-1'),
+  wear('6', '2026-12-26', SAMBA, 'demo-outfit-1'),
+  wear('7', '2026-07-14', null),
 ]
 
 const outfit = (id: string, name: string, itemIds: string[]): Outfit => ({
@@ -90,8 +141,9 @@ const outfit = (id: string, name: string, itemIds: string[]): Outfit => ({
   items: itemIds.map((item_id) => ({ item_id, role: null })),
 })
 
-const data: AppData = {
+const initial: AppData = {
   items,
+  wearLogs,
   brands: [{ id: 'demo-brand-1', name: 'adidas' }],
   outfits: [
     outfit('demo-outfit-1', '観戦の日', [BRAZIL, PANTS, SAMBA]),
@@ -144,20 +196,175 @@ const data: AppData = {
     skeleton_type: null,
     personal_color: null,
   },
-  subscription: { user_id: USER, plan: 'free', status: 'active', renews_at: null },
+}
+
+// 共有のデモ。服も人も架空で、実在の利用者のデータは使わない
+const sharedItem = (
+  id: string,
+  name: string,
+  category: string,
+  colors: string[],
+  wear_count: number,
+  extra: Partial<SharedItem> = {},
+): SharedItem => ({
+  id: `demo-partner-${id}`,
+  name,
+  category,
+  colors,
+  wear_count,
+  season: [],
+  size: null,
+  favorite: false,
+  last_worn_at: null,
+  image_url: null,
+  image_path: null,
+  created_at: '2026-11-01T00:00:00Z',
+  ...extra,
+})
+const sharedWear = (id: string, worn_on: string, item: string, outfit: string | null = null) => ({
+  ...wear(`partner-${id}`, worn_on, `demo-partner-${item}`, outfit),
+  weather: null,
+  temp: null,
+})
+
+const partnerCloset: PartnerCloset = {
+  partner: {
+    link_id: 'demo-link-1',
+    user_id: 'demo-partner',
+    display_name: 'サンプルパートナー',
+    accepted_at: '2026-12-15T03:00:00Z',
+  },
+  items: [
+    sharedItem('1', 'キャメルチェスターコート', 'outer', ['キャメル'], 7, {
+      favorite: true, season: ['winter'], size: 'M', last_worn_at: '2026-12-31',
+    }),
+    sharedItem('2', 'アイボリーニット', 'tops', ['白'], 9, {
+      season: ['autumn', 'winter'], size: 'M', last_worn_at: '2026-12-31',
+    }),
+    sharedItem('3', 'ボルドーカーディガン', 'tops', ['赤'], 3, { size: 'F', last_worn_at: '2026-12-24' }),
+    sharedItem('4', 'ストレートデニム', 'bottoms', ['ネイビー'], 14, {
+      favorite: true, size: '26', last_worn_at: '2026-12-31',
+    }),
+    sharedItem('5', '黒ローファー', 'shoes', ['黒'], 11, { size: '23.5', last_worn_at: '2026-12-31' }),
+  ],
+  outfits: [
+    {
+      id: 'demo-partner-outfit-1',
+      name: '年末のおでかけ',
+      scene: 'おでかけ',
+      created_at: '2026-12-30T03:00:00Z',
+      items: ['1', '2', '4', '5'].map((i) => ({ item_id: `demo-partner-${i}`, role: null })),
+    },
+  ],
+  wearLogs: [
+    ...['1', '2', '4', '5'].map((i) => sharedWear(i, '2026-12-31', i, 'demo-partner-outfit-1')),
+    sharedWear('6', '2026-12-24', '3'),
+  ],
 }
 
 const deny = async (): Promise<never> => {
   throw new DemoError()
 }
 
-export const demoRepo: Repo = {
-  demo: true,
-  load: async () => data,
-  setFavorite: deny,
-  saveItem: deny,
-  deleteItem: deny,
-  setAccepted: deny,
-  saveProfile: deny,
-  imageUrl: () => null,
+/**
+ * 着用記録・コーデ・共有だけは、画面を閉じるまでの間メモリ上で試せる。
+ * それ以外の書き込みは案内を出して断る。
+ */
+export function createDemoRepo(): Repo {
+  let logs = initial.wearLogs
+  let outfits = initial.outfits
+  let serial = 0
+  let sharing = true
+  let invites: Invite[] = []
+  // DB の wear_count_base / last_worn_base にあたる値
+  const bases = new Map(
+    initial.items.map((i): [string, WearBase] => {
+      const logged = initial.wearLogs.filter((l) => l.item_id === i.id).length
+      return [i.id, { count: (i.wear_count ?? 0) - logged, last: logged ? null : i.last_worn_at }]
+    }),
+  )
+  const count = (ids: string[]) =>
+    ids.flatMap((id) => {
+      const base = bases.get(id)
+      return base ? [recount(id, base, logs)] : []
+    })
+
+  return {
+    demo: true,
+    load: async () => ({
+      ...initial,
+      items: initial.items.map((i) => ({ ...i, ...count([i.id])[0] })),
+      outfits,
+      wearLogs: logs,
+    }),
+    setFavorite: deny,
+    saveItem: deny,
+    deleteItem: deny,
+    setAccepted: deny,
+    saveProfile: deny,
+
+    async logWear({ itemIds, outfitId, wornOn }) {
+      const ids = [...new Set(itemIds)]
+      const ofDay = () =>
+        logs.filter((l) => l.worn_on === wornOn && l.item_id && ids.includes(l.item_id))
+      const done = new Set(ofDay().map((l) => l.item_id))
+      const added = ids
+        .filter((id) => !done.has(id))
+        .map((item_id): WearLog => ({
+          id: `demo-new-${++serial}`,
+          worn_on: wornOn,
+          item_id,
+          outfit_id: outfitId,
+          created_at: new Date().toISOString(),
+        }))
+      logs = mergeLogs(logs, added)
+      return { added: added.length, logs: ofDay(), counters: count(ids) }
+    },
+    async deleteWear(removed) {
+      const ids = new Set(removed.map((l) => l.id))
+      logs = logs.filter((l) => !ids.has(l.id))
+      return { counters: count(removed.flatMap((l) => l.item_id ?? [])) }
+    },
+    async saveOutfit({ previous, ...fields }) {
+      const saved: Outfit = {
+        ...(previous ?? {
+          user_id: USER,
+          ai_generated: false,
+          created_at: new Date().toISOString(),
+        }),
+        ...fields,
+      }
+      outfits = previous
+        ? outfits.map((o) => (o.id === saved.id ? saved : o))
+        : [saved, ...outfits]
+      return saved
+    },
+    async deleteOutfit(id) {
+      outfits = outfits.filter((o) => o.id !== id)
+      logs = logs.map((l) => (l.outfit_id === id ? { ...l, outfit_id: null } : l))
+    },
+    importUrl: async () => {
+      throw new DemoError('デモでは商品ページを読み取れません。')
+    },
+
+    loadSharing: async () => ({ partners: sharing ? [partnerCloset.partner] : [], invites }),
+    async createInvite() {
+      const expires_at = new Date(Date.now() + 7 * 86400000).toISOString()
+      const invite = { id: `demo-invite-${++serial}`, code: newInviteCode(), expires_at }
+      invites = [invite, ...invites]
+      return invite
+    },
+    acceptInvite: async () => {
+      throw new DemoError('デモでは招待を承認できません。')
+    },
+    async deleteLink(id) {
+      if (id === partnerCloset.partner.link_id) sharing = false
+      invites = invites.filter((i) => i.id !== id)
+    },
+    loadPartner: async (id) =>
+      sharing && id === partnerCloset.partner.user_id ? partnerCloset : null,
+    imageUrl: () => null,
+  }
 }
+
+export const demoRepo = createDemoRepo()

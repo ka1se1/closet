@@ -24,3 +24,9 @@ dist-ssr
 *.sw?
 
 .ref/
+
+# npm run build が favicon.svg から作る
+public/icons/*.png
+public/apple-touch-icon.png
+
+backups/

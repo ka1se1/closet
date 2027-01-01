@@ -159,8 +159,10 @@ export type Database = {
       }
       friend_links: {
         Row: {
+          accepted_at: string | null
           addressee_id: string | null
           created_at: string | null
+          expires_at: string
           id: string
           invite_code: string
           requester_id: string
@@ -168,16 +170,20 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          accepted_at?: string | null
           addressee_id?: string | null
           created_at?: string | null
+          expires_at?: string
           id?: string
           invite_code: string
           requester_id: string
           status?: string
         }
         Update: {
+          accepted_at?: string | null
           addressee_id?: string | null
           created_at?: string | null
+          expires_at?: string
           id?: string
           invite_code?: string
           requester_id?: string
@@ -326,28 +332,6 @@ export type Database = {
         }
         Relationships: []
       }
-      subscriptions: {
-        Row: {
-          plan: string | null
-          renews_at: string | null
-          status: string | null
-          user_id: string
-        }
-        ComputedFields: never
-        Insert: {
-          plan?: string | null
-          renews_at?: string | null
-          status?: string | null
-          user_id: string
-        }
-        Update: {
-          plan?: string | null
-          renews_at?: string | null
-          status?: string | null
-          user_id?: string
-        }
-        Relationships: []
-      }
       try_ons: {
         Row: {
           created_at: string | null
@@ -444,10 +428,83 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never]: never
+      shared_items: {
+        Row: {
+          category: string | null
+          colors: string[] | null
+          created_at: string | null
+          favorite: boolean | null
+          id: string | null
+          image_path: string | null
+          image_url: string | null
+          last_worn_at: string | null
+          name: string | null
+          season: string[] | null
+          size: string | null
+          user_id: string | null
+          wear_count: number | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
+      shared_outfit_items: {
+        Row: {
+          item_id: string | null
+          outfit_id: string | null
+          role: string | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
+      shared_outfits: {
+        Row: {
+          created_at: string | null
+          id: string | null
+          name: string | null
+          scene: string | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
+      shared_partners: {
+        Row: {
+          accepted_at: string | null
+          display_name: string | null
+          link_id: string | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
+      shared_profiles: {
+        Row: {
+          display_name: string | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
+      shared_wear_logs: {
+        Row: {
+          id: string | null
+          item_id: string | null
+          outfit_id: string | null
+          temp: number | null
+          user_id: string | null
+          weather: string | null
+          worn_on: string | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
     }
     Functions: {
-      [_ in never]: never
+      accept_invite: { Args: { code: string }; Returns: string }
+      accept_invite_for: {
+        Args: { p_code: string; p_user_id: string }
+        Returns: string
+      }
     }
     Enums: {
       [_ in never]: never

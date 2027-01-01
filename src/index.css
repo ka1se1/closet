@@ -150,7 +150,7 @@ h3 {
 }
 .tabbar-inner {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   align-items: center;
   max-width: 560px;
   height: var(--tabbar);
@@ -173,6 +173,7 @@ h3 {
   color: var(--accent);
   font-weight: 600;
 }
+/* 5つ並ぶので、追加ボタンは中央に来る */
 .tab-add {
   display: grid;
   place-items: center;
@@ -876,7 +877,7 @@ h1.outfit-title {
   gap: 3px;
   aspect-ratio: 350 / calc(120 * var(--look-rows));
 }
-.look a {
+.look > * {
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -904,7 +905,7 @@ h1.outfit-title {
   font-size: 12px;
   line-height: 1;
 }
-.look a:has(img) .look-number {
+.look > :has(img) .look-number {
   border-radius: 50%;
   background: rgb(255 255 255 / 0.82);
 }
@@ -1029,6 +1030,434 @@ h1.outfit-title {
 }
 .demo-link {
   margin-top: 12px;
+}
+
+.or {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.or::before,
+.or::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+/* 共有 */
+.sharing {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 40px;
+}
+.sharing h3 {
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.sharing .log-row:first-child {
+  border-top: 1px solid var(--line);
+}
+.scope {
+  color: var(--sub);
+  font-size: 12px;
+}
+.scope dt {
+  color: var(--ink);
+}
+.scope dd + dt {
+  margin-top: 6px;
+}
+.copy-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px;
+  align-items: end;
+  gap: 8px;
+}
+.copy-row .button {
+  min-height: 48px;
+  padding: 0;
+}
+.invite {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 600px;
+  margin: 0 auto;
+  padding-top: 8px;
+}
+.partner .segments {
+  margin-bottom: 16px;
+}
+.read-only {
+  margin-bottom: 8px;
+}
+.card-detail {
+  overflow: hidden;
+  color: var(--sub);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 切り替え */
+.segments {
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.segments a,
+.segments button {
+  display: grid;
+  place-items: center;
+  height: 46px;
+  border-bottom: 2px solid transparent;
+  color: var(--sub);
+  font-size: 13px;
+  letter-spacing: 0.03em;
+}
+.segments a[aria-current],
+.segments button[aria-pressed='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+.toggle {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.toggle[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.field .toggle {
+  min-height: 48px;
+}
+
+/* 絞り込み */
+.filter {
+  margin: -16px 0 14px;
+}
+.filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  font-size: 12px;
+}
+.filter-bar button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+}
+.filter-bar button::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 2px;
+  border: solid var(--sub);
+  border-width: 0 1.3px 1.3px 0;
+  transform: rotate(45deg);
+}
+.filter-bar button[aria-expanded='true']::after {
+  margin-top: 4px;
+  transform: rotate(225deg);
+}
+.filter-bar b {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+}
+.filter-bar select {
+  height: 44px;
+  margin-left: auto;
+  border: 0;
+  background: none;
+  font-size: 16px; /* 16px未満だとiOSが選択時に拡大する */
+  text-align: right;
+}
+.filter-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 4px 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+.filter-panel .text-link {
+  align-self: flex-start;
+  margin: -4px 0 -10px;
+  font-size: 13px;
+}
+
+/* 着用の記録 */
+.wear-action {
+  margin: 16px 0 10px;
+}
+.wear-done {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 50px;
+  padding: 0 14px;
+  background: var(--surface);
+  font-size: 13px;
+}
+.wear-done p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wear-done .text-link {
+  margin: 0;
+  padding: 14px 0;
+}
+.log {
+  max-width: 600px;
+  margin: 0 auto;
+}
+.log .closet-header {
+  padding-bottom: 6px;
+}
+.log-date {
+  padding: 22px 0 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 16px;
+  letter-spacing: 0.04em;
+}
+.log-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.log-row > :first-child {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 68px;
+}
+.log-row > .text-link {
+  flex: none;
+  margin: 0;
+  padding: 14px 4px;
+  font-size: 12px;
+}
+.log-thumb {
+  flex: none;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  width: 52px;
+  height: 52px;
+  background: var(--surface);
+}
+.log-thumb .item-image {
+  height: 52px;
+  aspect-ratio: auto;
+}
+.log-thumb .garment {
+  filter: none;
+}
+.log-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.log-text > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log-text small {
+  color: var(--sub);
+  font-size: 11px;
+}
+.log-value {
+  flex: none;
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 400;
+}
+.log > .button {
+  margin-top: 24px;
+}
+
+/* 統計 */
+.stat {
+  padding: 26px 0 8px;
+}
+.stat h2 {
+  margin-bottom: 8px;
+  font-size: 18px;
+  letter-spacing: 0.04em;
+}
+.stat .outfit-empty {
+  padding: 12px 0;
+}
+.stat > .hint {
+  padding: 6px 0;
+}
+.stat > .text-link {
+  margin: 0;
+  font-size: 13px;
+}
+.threshold,
+.style-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.bars li {
+  padding: 8px 0;
+}
+.bars p {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.bar-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.bar {
+  display: block;
+  height: 6px;
+  margin-top: 5px;
+  background: var(--surface);
+}
+.bar i {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+}
+
+/* コーデの作成と提案 */
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.section-head .text-link {
+  margin: 0;
+  font-size: 13px;
+}
+.form .category-tabs {
+  margin-bottom: 0;
+}
+.picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 10px;
+}
+.picker button {
+  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.picker button[aria-pressed='true'] .item-image {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.picker-name {
+  display: block;
+  margin-top: 5px;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+}
+.weather {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0;
+  border-top: 1px solid var(--ink);
+}
+.weather-now {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--sub);
+  font-size: 11px;
+}
+.weather-now span {
+  display: block;
+  color: var(--ink);
+  font-size: 14px;
+}
+.weather-now .weather-temp {
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 30px;
+  line-height: 1.2;
+}
+.weather-temp small {
+  font-size: 13px;
+}
+.weather-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.weather-actions .text-link {
+  margin: 0;
+}
+.credit {
+  color: var(--sub);
+  font-size: 11px;
+}
+.credit a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.suggest-empty {
+  padding: 24px 0 8px;
+}
+.shortages {
+  margin: 14px 0 0;
+  padding: 11px 14px;
+  background: var(--surface);
+  font-size: 13px;
 }
 
 /* ダイアログ・トースト */

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Field, SelectWithCurrent } from '../components/parts'
+import { SharingSection } from '../components/SharingSection'
 import { errorMessage } from '../lib/errors'
-import { formatDate } from '../lib/format'
 import { useStore } from '../store'
 
 const same = (values: string[]) => values.map((v): [string, string] => [v, v])
@@ -18,7 +18,7 @@ function toNumber(label: string, value: string, max: number): number | null {
 
 export function ProfilePage({ onLogout }: { onLogout: () => void }) {
   const { data, email, repo, saveProfile } = useStore()
-  const { profile, subscription } = data
+  const { profile } = data
   const [v, setV] = useState({
     display_name: profile.display_name ?? '',
     gender: profile.gender ?? '',
@@ -116,6 +116,8 @@ export function ProfilePage({ onLogout }: { onLogout: () => void }) {
         </button>
       </form>
 
+      <SharingSection />
+
       <section className="form account">
         <h2>アカウント</h2>
         <dl className="specs">
@@ -123,16 +125,6 @@ export function ProfilePage({ onLogout }: { onLogout: () => void }) {
             <dt>メール</dt>
             <dd>{email ?? '—'}</dd>
           </div>
-          <div>
-            <dt>プラン</dt>
-            <dd>{(subscription?.plan ?? 'free') === 'free' ? '無料' : subscription?.plan}</dd>
-          </div>
-          {subscription?.renews_at && (
-            <div>
-              <dt>次回更新日</dt>
-              <dd>{formatDate(subscription.renews_at)}</dd>
-            </div>
-          )}
         </dl>
         <button type="button" className="button button-outline button-full" onClick={onLogout}>
           {repo.demo ? 'デモを終了' : 'ログアウト'}

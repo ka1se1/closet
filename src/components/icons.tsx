@@ -47,6 +47,11 @@ export const PersonIcon = () => (
     <path d="M4.5 20.5c.8-4 3.8-6 7.5-6s6.7 2 7.5 6" />
   </Icon>
 )
+export const CalendarIcon = () => (
+  <Icon>
+    <path d="M4 6.5h16V20H4zM4 10.5h16M8 4v4M16 4v4M9 15l2.2 2.2L15 13.5" />
+  </Icon>
+)
 export const SearchIcon = () => (
   <Icon size={20}>
     <circle cx="10.5" cy="10.5" r="6.5" />

@@ -1,13 +1,20 @@
 import { useLayoutEffect, useState } from 'react'
+import { EMPTY_FILTER, type ClosetFilter } from '../lib/filter'
 import { savedScroll, type Route } from '../lib/router'
-import { ClosetPage, type ClosetFilter } from '../pages/ClosetPage'
+import { ClosetPage } from '../pages/ClosetPage'
+import { InviteAcceptPage } from '../pages/InvitePages'
 import { ItemFormPage } from '../pages/ItemFormPage'
 import { ItemPage } from '../pages/ItemPage'
+import { LogPage } from '../pages/LogPage'
+import { OutfitFormPage } from '../pages/OutfitFormPage'
 import { OutfitsPage } from '../pages/OutfitsPage'
+import { PartnerPage } from '../pages/PartnerPage'
 import { ProfilePage } from '../pages/ProfilePage'
+import { StatsPage } from '../pages/StatsPage'
+import { SuggestPage } from '../pages/SuggestPage'
 import { useHref, useStore } from '../store'
 import { GarmentDefs } from './Garment'
-import { HangerIcon, OutfitIcon, PersonIcon, PlusIcon } from './icons'
+import { CalendarIcon, HangerIcon, OutfitIcon, PersonIcon, PlusIcon } from './icons'
 
 export function Shell({
   route,
@@ -21,10 +28,10 @@ export function Shell({
   const { repo } = useStore()
   const link = useHref()
   // 詳細から戻っても、検索とカテゴリの選択を保つ
-  const [filter, setFilter] = useState<ClosetFilter>({ query: '', category: null })
+  const [filter, setFilter] = useState<ClosetFilter>(EMPTY_FILTER)
 
   useLayoutEffect(() => {
-    const isList = route.page === 'closet' || route.page === 'outfits'
+    const isList = ['closet', 'outfits', 'log', 'stats'].includes(route.page)
     window.scrollTo(0, isList ? savedScroll(hash) : 0)
   }, [hash, route.page])
 
@@ -39,7 +46,9 @@ export function Shell({
       <GarmentDefs />
       {repo.demo && (
         <p className="demo-bar">
-          <span>デモ表示中（保存不可）。着用回数・価格・スコアなどの数値は仮のものです。</span>
+          <span>
+            デモ表示中。数値は仮のものです。着用の記録・コーデ・共有は試せますが、再読み込みで元に戻ります。
+          </span>
           <a href="#/login">ログインへ</a>
         </p>
       )}
@@ -52,7 +61,12 @@ export function Shell({
             <HangerIcon />
             クローゼット
           </a>
-          <a {...tab('/outfits', route.page === 'outfits')}>
+          <a
+            {...tab(
+              '/outfits',
+              ['outfits', 'suggest', 'outfit-new', 'outfit-edit'].includes(route.page),
+            )}
+          >
             <OutfitIcon />
             コーデ
           </a>
@@ -61,7 +75,11 @@ export function Shell({
               <PlusIcon />
             </span>
           </a>
-          <a {...tab('/profile', route.page === 'profile')}>
+          <a {...tab('/log', route.page === 'log' || route.page === 'stats')}>
+            <CalendarIcon />
+            記録
+          </a>
+          <a {...tab('/profile', ['profile', 'partner', 'invite'].includes(route.page))}>
             <PersonIcon />
             プロフィール
           </a>
@@ -91,8 +109,25 @@ function CurrentPage({
       return <ClosetPage filter={filter} setFilter={setFilter} />
     case 'outfits':
       return <OutfitsPage />
+    case 'suggest':
+      return <SuggestPage />
+    case 'outfit-new':
+      return <OutfitFormPage key="new" outfit={null} />
+    case 'outfit-edit': {
+      const outfit = data.outfits.find((o) => o.id === route.id)
+      if (!outfit) break
+      return <OutfitFormPage key={outfit.id} outfit={outfit} />
+    }
+    case 'log':
+      return <LogPage />
+    case 'stats':
+      return <StatsPage />
     case 'profile':
       return <ProfilePage onLogout={onLogout} />
+    case 'partner':
+      return <PartnerPage key={route.id} userId={route.id} />
+    case 'invite':
+      return <InviteAcceptPage key={route.code} code={route.code} />
     case 'new':
       return <ItemFormPage key="new" item={null} />
     case 'item':

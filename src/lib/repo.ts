@@ -1,8 +1,18 @@
 import { errorCode } from './errors'
 import { safeHttpUrl } from './format'
 import { toUploadJpeg } from './image'
+import { importErrorMessage, parseImported } from './importUrl'
+import { isUuid, newInviteCode } from './sharing'
 import { supabase } from './supabase'
-import type { AppData, Brand, ClosetItem, Repo } from './types'
+import {
+  SHARED_LOG_LIMIT,
+  WEAR_LOG_LIMIT,
+  type AppData,
+  type Brand,
+  type ClosetItem,
+  type Partner,
+  type Repo,
+} from './types'
 
 const BUCKET = 'item'
 
@@ -23,6 +33,12 @@ function toItem({ brands, item_tags, ...row }: SelectedItem): ClosetItem {
   }
 }
 
+function toPartner(row: {
+  [K in keyof Partner]: Partner[K] | null
+}): Partner {
+  return { ...row, link_id: row.link_id!, user_id: row.user_id! }
+}
+
 export function createSupabaseRepo(userId: string): Repo {
   let brands: Brand[] = []
   // 保存に失敗して再送するとき、同じ写真を二重にアップロードしないための控え
@@ -31,6 +47,16 @@ export function createSupabaseRepo(userId: string): Repo {
   async function removeObject(path: string): Promise<boolean> {
     const { data, error } = await supabase.storage.from(BUCKET).remove([path])
     return !error && data.length > 0
+  }
+
+  /** トリガーが数え直した値を読み直す。読めなければ null（書き込み自体は済んでいる） */
+  async function readCounters(itemIds: string[]) {
+    const { data, error } = await supabase
+      .from('closet_items')
+      .select('id,wear_count,last_worn_at')
+      .eq('user_id', userId)
+      .in('id', itemIds)
+    return error ? null : data
   }
 
   async function resolveBrand(input: string): Promise<string | null> {
@@ -64,7 +90,7 @@ export function createSupabaseRepo(userId: string): Repo {
 
     async load(): Promise<AppData> {
       const newestFirst = { ascending: false }
-      const [items, brandRows, outfits, recs, profile, sub] = await Promise.all([
+      const [items, brandRows, outfits, recs, profile, logs] = await Promise.all([
         supabase
           .from('closet_items')
           .select(ITEM_SELECT)
@@ -86,9 +112,16 @@ export function createSupabaseRepo(userId: string): Repo {
           .select('user_id,display_name,gender,height_cm,weight_kg,skeleton_type,personal_color')
           .eq('user_id', userId)
           .maybeSingle(),
-        supabase.from('subscriptions').select('*').eq('user_id', userId).maybeSingle(),
+        // 列を並べず * にする。0003 の適用前でも読み込みだけは失敗しないようにするため
+        supabase
+          .from('wear_logs')
+          .select('*')
+          .eq('user_id', userId)
+          .order('worn_on', newestFirst)
+          .order('created_at', newestFirst)
+          .limit(WEAR_LOG_LIMIT),
       ])
-      for (const r of [items, brandRows, outfits, recs, profile, sub]) {
+      for (const r of [items, brandRows, outfits, recs, profile, logs]) {
         if (r.error) throw r.error
       }
       brands = brandRows.data ?? []
@@ -100,6 +133,7 @@ export function createSupabaseRepo(userId: string): Repo {
           items: outfit_items,
         })),
         recommendations: recs.data ?? [],
+        wearLogs: logs.data ?? [],
         profile: profile.data ?? {
           user_id: userId,
           display_name: null,
@@ -109,7 +143,6 @@ export function createSupabaseRepo(userId: string): Repo {
           skeleton_type: null,
           personal_color: null,
         },
-        subscription: sub.data,
       }
     },
 
@@ -196,6 +229,200 @@ export function createSupabaseRepo(userId: string): Repo {
         .select('user_id')
         .single()
       if (error) throw error
+    },
+
+    async logWear({ itemIds, outfitId, wornOn }) {
+      // 同時に記録されたとき、行のロック順が食い違わないよう並びをそろえる
+      const rows = [...new Set(itemIds)].sort().map((item_id) => ({
+        user_id: userId,
+        item_id,
+        outfit_id: outfitId,
+        worn_on: wornOn,
+      }))
+      // 同じ日に記録済みの服は飛ばす。応答だけ失われて再送しても二重にならない
+      const { data: added, error } = await supabase
+        .from('wear_logs')
+        .upsert(rows, { onConflict: 'item_id,worn_on', ignoreDuplicates: true })
+        .select('*')
+      if (error) throw error
+
+      const [counters, existing] = await Promise.all([
+        readCounters(itemIds),
+        supabase
+          .from('wear_logs')
+          .select('*')
+          .eq('user_id', userId)
+          .eq('worn_on', wornOn)
+          .in('item_id', itemIds),
+      ])
+      const stale = !counters || existing.error
+      return {
+        added: added.length,
+        logs: existing.data ?? added,
+        counters: counters ?? [],
+        warning: stale ? '記録しました。回数の表示は、再読み込みすると更新されます。' : undefined,
+      }
+    },
+
+    async deleteWear(logs) {
+      const { error } = await supabase
+        .from('wear_logs')
+        .delete()
+        .eq('user_id', userId)
+        .in(
+          'id',
+          logs.map((l) => l.id),
+        )
+      if (error) throw error
+      const counters = await readCounters(logs.flatMap((l) => l.item_id ?? []))
+      return {
+        counters: counters ?? [],
+        warning: counters
+          ? undefined
+          : '取り消しました。回数の表示は、再読み込みすると更新されます。',
+      }
+    },
+
+    async saveOutfit({ id, previous, items, ...fields }) {
+      const table = () => supabase.from('outfits')
+      const { data, error } = previous
+        ? await table().update(fields).eq('id', id).eq('user_id', userId).select('*').single()
+        : await table()
+            .upsert({ ...fields, id, user_id: userId, ai_generated: false })
+            .select('*')
+            .single()
+      if (error) throw error
+
+      // 追加してから外す。途中で失敗しても、服が足りないコーデにはならない
+      const added = await supabase.from('outfit_items').upsert(
+        items.map((i) => ({ ...i, outfit_id: id })),
+        { onConflict: 'outfit_id,item_id', ignoreDuplicates: true },
+      )
+      if (added.error) {
+        // 新規なら、服のない空のコーデを残さない
+        if (!previous) await table().delete().eq('id', id).eq('user_id', userId)
+        throw added.error
+      }
+      const removed = (previous?.items ?? [])
+        .map((i) => i.item_id)
+        .filter((itemId) => !items.some((i) => i.item_id === itemId))
+      if (removed.length > 0) {
+        const res = await supabase
+          .from('outfit_items')
+          .delete()
+          .eq('outfit_id', id)
+          .in('item_id', removed)
+        if (res.error) throw res.error
+      }
+      return { ...data, items }
+    },
+
+    async deleteOutfit(id) {
+      const { error } = await supabase
+        .from('outfits')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', userId)
+        .select('id')
+        .single()
+      if (error) throw error
+    },
+
+    async importUrl(url) {
+      const { data, error } = await supabase.functions.invoke('import-url', { body: { url } })
+      if (error) throw new Error(await importErrorMessage(error))
+      const product = parseImported(data)
+      if (!product) throw new Error(await importErrorMessage(null))
+      return product
+    },
+
+    async loadSharing() {
+      const [partners, invites] = await Promise.all([
+        supabase.from('shared_partners').select('*').order('accepted_at'),
+        supabase
+          .from('friend_links')
+          .select('id,invite_code,expires_at')
+          .eq('requester_id', userId)
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false }),
+      ])
+      if (partners.error) throw partners.error
+      if (invites.error) throw invites.error
+      return {
+        partners: partners.data.map(toPartner),
+        invites: invites.data.map(({ invite_code, ...i }) => ({ ...i, code: invite_code })),
+      }
+    },
+
+    async createInvite() {
+      // 状態・相手・期限は DB の既定値で決まる（ほかの列は書き込む権限がない）
+      const { data, error } = await supabase
+        .from('friend_links')
+        .insert({ requester_id: userId, invite_code: newInviteCode() })
+        .select('id,invite_code,expires_at')
+        .single()
+      if (error) throw error
+      return { id: data.id, code: data.invite_code, expires_at: data.expires_at }
+    },
+
+    async acceptInvite(code) {
+      const { data, error } = await supabase.rpc('accept_invite', { code })
+      if (error) throw error
+      return { partnerId: data }
+    },
+
+    async deleteLink(id) {
+      const { error } = await supabase.from('friend_links').delete().eq('id', id)
+      if (error) throw error
+    },
+
+    async loadPartner(partnerId) {
+      if (!isUuid(partnerId)) return null
+      const newestFirst = { ascending: false }
+      const [partner, items, outfits, outfitItems, logs] = await Promise.all([
+        supabase.from('shared_partners').select('*').eq('user_id', partnerId).maybeSingle(),
+        supabase
+          .from('shared_items')
+          .select('*')
+          .eq('user_id', partnerId)
+          .order('created_at', newestFirst),
+        supabase
+          .from('shared_outfits')
+          .select('*')
+          .eq('user_id', partnerId)
+          .order('created_at', newestFirst),
+        // 持ち主の列がないので全員分を受け取り、下でコーデごとに振り分ける
+        supabase.from('shared_outfit_items').select('*'),
+        supabase
+          .from('shared_wear_logs')
+          .select('*')
+          .eq('user_id', partnerId)
+          .not('item_id', 'is', null)
+          .order('worn_on', newestFirst)
+          .limit(SHARED_LOG_LIMIT),
+      ])
+      for (const r of [partner, items, outfits, outfitItems, logs]) {
+        if (r.error) throw r.error
+      }
+      if (!partner.data) return null
+      // ビューの列は型の上ですべて null 可になる。主キーなど、実際には入っている列を ! で補う
+      return {
+        partner: toPartner(partner.data),
+        items: (items.data ?? []).map((i) => ({ ...i, id: i.id!, category: i.category! })),
+        outfits: (outfits.data ?? []).map((o) => ({
+          ...o,
+          id: o.id!,
+          items: (outfitItems.data ?? [])
+            .filter((i) => i.outfit_id === o.id)
+            .map((i) => ({ item_id: i.item_id!, role: i.role })),
+        })),
+        wearLogs: (logs.data ?? []).map((l) => ({
+          ...l,
+          id: l.id!,
+          worn_on: l.worn_on!,
+          created_at: null,
+        })),
+      }
     },
 
     imageUrl(item) {

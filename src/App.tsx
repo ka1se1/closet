@@ -3,10 +3,12 @@ import { Shell } from './components/Shell'
 import { Loading, StoreProvider } from './components/StoreProvider'
 import { demoRepo } from './lib/demo'
 import { errorMessage } from './lib/errors'
+import { takeOAuthPending } from './lib/oauth'
 import { createSupabaseRepo } from './lib/repo'
 import { parseHash, replaceRoute, useHash } from './lib/router'
 import { supabase } from './lib/supabase'
 import { LoginPage, NewPasswordPage } from './pages/AuthPages'
+import { InviteSignupPage } from './pages/InvitePages'
 import { ToastContext } from './store'
 
 type Auth = { ready: boolean; user: { id: string; email: string | null } | null }
@@ -17,16 +19,31 @@ type Auth = { ready: boolean; user: { id: string; email: string | null } | null 
  * トークンをURLに残さないよう消して、画面に出すメッセージを返す。
  */
 function consumeFailedAuthHash(): string | null {
-  const { hash, pathname, search } = window.location
+  const { hash, pathname } = window.location
+  const oauth = takeOAuthPending()
+  // OAuth の失敗は、ハッシュに加えてクエリにも付いてくることがある
+  const query = new URLSearchParams(window.location.search)
+  const inQuery = query.has('error') || query.has('error_code')
+  const search = inQuery ? '' : window.location.search
+  if (inQuery && (!hash || hash.startsWith('#/'))) {
+    window.history.replaceState(null, '', pathname + hash)
+    return authFailure(query.get('error_code'), oauth)
+  }
   if (!hash || hash.startsWith('#/')) return null
   const params = new URLSearchParams(hash.slice(1))
   const code = params.get('error_code')
   const failed = code || params.has('error') || params.has('access_token')
   window.history.replaceState(null, '', pathname + search)
   if (!failed) return null
+  return authFailure(code, oauth)
+}
+
+function authFailure(code: string | null, oauth: boolean): string {
   return errorMessage({
     code,
-    message: 'リンクを確認できませんでした。もう一度メールを送ってください。',
+    message: oauth
+      ? 'Googleログインを完了できませんでした。もう一度試すか、パスワードでログインしてください。'
+      : 'リンクを確認できませんでした。もう一度メールを送ってください。',
   })
 }
 
@@ -98,7 +115,10 @@ export default function App() {
       )
     }
     if (!auth.ready) return <Loading />
-    if (!repo || !auth.user) return <LoginPage notice={linkError} />
+    if (!repo || !auth.user) {
+      if (route.page === 'invite') return <InviteSignupPage key={route.code} code={route.code} />
+      return <LoginPage notice={linkError} />
+    }
     return (
       <StoreProvider key={auth.user.id} repo={repo} email={auth.user.email} onLogout={logout}>
         <Shell route={route} hash={hash} onLogout={logout} />

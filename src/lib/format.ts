@@ -13,6 +13,20 @@ export function formatDate(value: string | null): string | null {
   return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}`
 }
 
+/** 端末の日付を YYYY-MM-DD で返す。DB の current_date は UTC なので使わない */
+export function dateKey(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/** value から now までの日数（日付単位）。読めない値は null */
+export function daysSince(value: string | null, now = new Date()): number | null {
+  const d = parseDate(value)
+  if (!d) return null
+  const day = (x: Date) => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate())
+  return Math.round((day(now) - day(d)) / 86400000)
+}
+
 /** 曜日1文字（日〜土） */
 export function weekday(value: string | null): string | null {
   const d = parseDate(value)

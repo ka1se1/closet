@@ -8,6 +8,8 @@ const BY_CODE = new Map([
   ['same_password', '今と同じパスワードは使えません。'],
   ['weak_password', 'パスワードが弱すぎます。もっと長く、推測されにくいものにしてください。'],
   ['otp_expired', 'リンクの有効期限が切れているか、使用済みです。もう一度メールを送ってください。'],
+  ['signup_disabled', 'このGoogleアカウントで使える利用者が見つかりません。登録済みのメールアドレスと同じGoogleアカウントを選ぶか、パスワードでログインしてください。'],
+  ['provider_disabled', 'Googleログインはまだ設定されていません。メールアドレスとパスワードでログインしてください。'],
   ['session_not_found', SESSION_EXPIRED],
   ['PGRST301', SESSION_EXPIRED],
   ['PGRST303', SESSION_EXPIRED],
@@ -16,11 +18,15 @@ const BY_CODE = new Map([
   ['23503', 'ほかのデータから使われているため、変更できませんでした。'],
   ['23505', '同じデータがすでに登録されています。'],
   ['23514', '入力値が許可された範囲にありません。'],
+  // 0005 の accept_invite が返すコード
+  ['CL001', '招待が無効か、期限が切れています。招待した人に、新しいリンクを作ってもらってください。'],
+  ['CL002', '自分で作った招待は承認できません。リンクを相手に送ってください。'],
+  ['CL003', 'この相手とは、すでに共有しています。'],
 ])
 
 export class DemoError extends Error {
-  constructor() {
-    super('デモでは保存できません。')
+  constructor(message = 'デモでは保存できません。') {
+    super(message)
   }
 }
 

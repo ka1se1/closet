@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { errorMessage } from '../lib/errors'
+import { dateKey } from '../lib/format'
 import type { AppData, Repo } from '../lib/types'
+import { applyCounters, mergeLogs } from '../lib/wear'
 import { StoreContext, useToast, type Store } from '../store'
 
 type Props = { repo: Repo; email: string | null; onLogout?: () => void; children: ReactNode }
@@ -74,7 +76,16 @@ export function StoreProvider({ repo, email, onLogout, children }: Props) {
 
       async deleteItem(item) {
         const { warning } = await repo.deleteItem(item)
-        update((d) => ({ ...d, items: d.items.filter((i) => i.id !== item.id) }))
+        // DB では outfit_items と wear_logs も一緒に消えるので、画面の側もそろえる
+        update((d) => ({
+          ...d,
+          items: d.items.filter((i) => i.id !== item.id),
+          outfits: d.outfits.map((o) => ({
+            ...o,
+            items: o.items.filter((i) => i.item_id !== item.id),
+          })),
+          wearLogs: d.wearLogs.filter((l) => l.item_id !== item.id),
+        }))
         toast(warning ?? '削除しました。')
       },
 
@@ -90,6 +101,58 @@ export function StoreProvider({ repo, email, onLogout, children }: Props) {
         await repo.saveProfile(profile)
         update((d) => ({ ...d, profile }))
         toast('保存しました。')
+      },
+
+      async logWear(itemIds, outfitId) {
+        const { added, logs, counters, warning } = await repo.logWear({
+          itemIds,
+          outfitId: outfitId ?? null,
+          wornOn: dateKey(),
+        })
+        update((d) => ({
+          ...d,
+          items: applyCounters(d.items, counters),
+          wearLogs: mergeLogs(d.wearLogs, logs),
+        }))
+        const skipped = new Set(itemIds).size - added
+        if (warning) toast(warning)
+        else if (added === 0) toast('今日の分は、すでに記録されています。')
+        else if (skipped > 0) toast(`${added}点を記録しました（${skipped}点は今日すでに記録済み）。`)
+        else toast('今日の着用を記録しました。')
+      },
+
+      async deleteWear(logs) {
+        const { counters, warning } = await repo.deleteWear(logs)
+        const ids = new Set(logs.map((l) => l.id))
+        update((d) => ({
+          ...d,
+          items: applyCounters(d.items, counters),
+          wearLogs: d.wearLogs.filter((l) => !ids.has(l.id)),
+        }))
+        toast(warning ?? '着用の記録を取り消しました。')
+      },
+
+      async saveOutfit(input) {
+        const outfit = await repo.saveOutfit(input)
+        update((d) => ({
+          ...d,
+          outfits: d.outfits.some((o) => o.id === outfit.id)
+            ? d.outfits.map((o) => (o.id === outfit.id ? outfit : o))
+            : [outfit, ...d.outfits],
+        }))
+        toast('コーデを保存しました。')
+        return outfit
+      },
+
+      async deleteOutfit(id) {
+        await repo.deleteOutfit(id)
+        // 着用の記録は服ごとに残る（コーデとのつながりだけが外れる）
+        update((d) => ({
+          ...d,
+          outfits: d.outfits.filter((o) => o.id !== id),
+          wearLogs: d.wearLogs.map((l) => (l.outfit_id === id ? { ...l, outfit_id: null } : l)),
+        }))
+        toast('コーデを削除しました。')
       },
     }
   }, [data, email, pendingFavorites, repo, toast, update])

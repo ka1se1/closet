@@ -2,7 +2,9 @@ import { useSyncExternalStore } from 'react'
 
 export type Page =
   | { page: 'closet' | 'new' | 'outfits' | 'profile' | 'login' | 'notfound' }
-  | { page: 'item' | 'edit'; id: string }
+  | { page: 'suggest' | 'outfit-new' | 'log' | 'stats' }
+  | { page: 'item' | 'edit' | 'outfit-edit' | 'partner'; id: string }
+  | { page: 'invite'; code: string }
 export type Route = Page & { demo: boolean }
 
 /**
@@ -22,7 +24,19 @@ function parsePage(parts: string[]): Page {
   if (!head) return { page: 'closet' }
   if (head === 'item' && id && parts.length === 2) return { page: 'item', id }
   if (head === 'item' && id && sub === 'edit' && parts.length === 3) return { page: 'edit', id }
+  if (head === 'partner' && id && parts.length === 2) return { page: 'partner', id }
+  // コードの形は画面で確かめ、壊れたリンクだと伝える
+  if (head === 'invite' && parts.length <= 2) return { page: 'invite', code: id ?? '' }
+  if (head === 'outfits' && parts.length === 2) {
+    if (id === 'new') return { page: 'outfit-new' }
+    if (id === 'suggest') return { page: 'suggest' }
+  }
+  if (head === 'outfits' && id && sub === 'edit' && parts.length === 3) {
+    return { page: 'outfit-edit', id }
+  }
+  if (head === 'log' && id === 'stats' && parts.length === 2) return { page: 'stats' }
   if (parts.length === 1) {
+    if (head === 'log') return { page: 'log' }
     if (head === 'new' || head === 'outfits' || head === 'profile' || head === 'login') {
       return { page: head }
     }

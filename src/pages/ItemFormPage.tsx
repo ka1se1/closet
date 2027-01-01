@@ -5,10 +5,12 @@ import { ColorDot, Field, SelectWithCurrent, SubHeader } from '../components/par
 import { COMMON_COLORS, parseColors, resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
 import { safeHttpUrl } from '../lib/format'
+import { priceInYen } from '../lib/importUrl'
 import { categoryLabel, categoryList, FORMALITY, formalityLabel, SEASONS } from '../lib/labels'
 import { replaceRoute } from '../lib/router'
 import type { ClosetItem, ItemFields } from '../lib/types'
 import { useHref, useStore } from '../store'
+import { useAction } from '../useAction'
 
 const NEW_BRAND = '(new)'
 const text = (v: string | number | null | undefined) => (v === null || v === undefined ? '' : String(v))
@@ -78,7 +80,7 @@ function toFields(v: Values, colors: string[], season: string[]): ItemFields {
 }
 
 export function ItemFormPage({ item }: { item: ClosetItem | null }) {
-  const { data, saveItem } = useStore()
+  const { data, repo, saveItem } = useStore()
   const link = useHref()
   const [id] = useState(() => item?.id ?? crypto.randomUUID())
   const [values, setValues] = useState(() => initialValues(item))
@@ -108,6 +110,53 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const commitDraft = () => {
     addColors(colorDraft)
     setColorDraft('')
+  }
+
+  const importing = useAction()
+  const [imported, setImported] = useState<string | null>(null)
+
+  /** 商品ページを読み取り、フォームへ入れる。すでに入力してある項目は上書きしない */
+  function importPage() {
+    setImported(null)
+    return importing.run(async () => {
+      const url = toUrl('商品ページURL', values.original_url)
+      if (!url) throw new Error('商品ページのURLを入力してください。')
+      const product = await repo.importUrl(url)
+      const price = priceInYen(product)
+      const found: Partial<Values> = {
+        name: text(product.name),
+        image_url: text(product.image_url),
+        purchase_price: text(price),
+        purchase_place: text(product.site_name),
+      }
+      const keys = (Object.keys(found) as (keyof Values)[]).filter((k) => found[k])
+      // 待っている間に入力された分も消さないよう、最新の値に対して判断する
+      setValues((v) => {
+        const next = { ...v }
+        for (const k of keys) if (!next[k].trim()) next[k] = found[k]!
+        return next
+      })
+      if (product.brand && !brand) {
+        const known = data.brands.find((b) => b.name.toLowerCase() === product.brand!.toLowerCase())
+        setBrand(known?.name ?? NEW_BRAND)
+        if (!known) setNewBrand(product.brand)
+      }
+      const names: [unknown, string][] = [
+        [product.name, '名前'],
+        [product.brand, 'ブランド'],
+        [product.image_url, '画像'],
+        [price, '価格'],
+        [product.site_name, '購入場所'],
+      ]
+      const labels = names.filter(([v]) => v !== null).map(([, label]) => label)
+      const foreign =
+        product.price !== null && price === null
+          ? `価格は円ではない（${product.currency}）ため、入れていません。`
+          : ''
+      setImported(
+        `${labels.join('・')}を読み取り、空いている項目に入れました。${foreign}内容を確認し、カテゴリを選んで保存してください。`,
+      )
+    })
   }
 
   const hasStoredPhoto = Boolean(item?.image_path) && !removePhoto
@@ -155,8 +204,8 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       <SubHeader title={item ? 'アイテムを編集' : 'アイテムを追加'} back={cancelHref} />
 
       <form className="form" onSubmit={submit} noValidate>
-        {/* 情報の入口をまとめた節。URLからの自動入力や写真からの候補提示を作るときは
-            ここに足し、結果を下の各項目へ流し込む（README「次の本命機能」） */}
+        {/* 情報の入口をまとめた節。写真からの候補提示を作るときもここに足し、
+            結果を下の各項目へ流し込む（README「次の本命機能」） */}
         <section>
           <h2>写真と商品ページ</h2>
           <div className="photo-row">
@@ -167,6 +216,15 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
                 </div>
               ) : previewItem ? (
                 <ItemImage item={previewItem} />
+              ) : safeHttpUrl(values.image_url) ? (
+                <div className="item-image">
+                  <img
+                    key={values.image_url}
+                    src={safeHttpUrl(values.image_url)!}
+                    alt="商品画像（読み込めない場合は写真を選んでください）"
+                    referrerPolicy="no-referrer"
+                  />
+                </div>
               ) : (
                 <div className="item-image photo-empty">未選択</div>
               )}
@@ -196,9 +254,45 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
               <p className="hint">長辺1200pxに縮小し、位置情報などは取り除いて保存します。</p>
             </div>
           </div>
-          <Field label="商品ページURL">
-            <input type="url" inputMode="url" placeholder="https://" {...bind('original_url')} />
-          </Field>
+          <div className="field">
+            <label className="field-label" htmlFor="page-url">
+              商品ページURL
+            </label>
+            <div className={repo.demo ? undefined : 'inline-input'}>
+              <input
+                id="page-url"
+                type="url"
+                inputMode="url"
+                placeholder="https://"
+                {...bind('original_url')}
+              />
+              {!repo.demo && (
+                <button
+                  type="button"
+                  className="button button-outline"
+                  disabled={importing.busy || !values.original_url.trim()}
+                  onClick={importPage}
+                >
+                  {importing.busy ? '…' : '読み取る'}
+                </button>
+              )}
+            </div>
+            <p className="hint">
+              {repo.demo
+                ? 'URLからの自動入力は、ログインすると使えます。デモでは下の欄に手で入力してください。'
+                : '「読み取る」を押すと、名前・ブランド・価格・画像を自動で入れます。読み取れないサイトもあります。'}
+            </p>
+            {importing.error && (
+              <p className="form-error" role="alert">
+                {importing.error}
+              </p>
+            )}
+            {imported && (
+              <p className="notice" role="status">
+                {imported}
+              </p>
+            )}
+          </div>
           <Field label="画像URL" hint="写真がある場合は、写真が優先して表示されます。">
             <input type="url" inputMode="url" placeholder="https://" {...bind('image_url')} />
           </Field>
