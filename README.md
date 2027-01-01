@@ -126,7 +126,7 @@ npx supabase gen types typescript --project-id <project-ref> > src/lib/database.
   )
   ```
 
-- アイコンのPNGは、`npm run build` の前に `scripts/generate-icons.mjs` が `public/favicon.svg` から作る。Node だけで動き、PNG はリポジトリに入れない。絵柄を変えるときは `favicon.svg` だけを直す（使える書き方はスクリプトの冒頭を参照）。
+- アイコンのPNGは、`npm run build` の前に `scripts/generate-icons.mjs` が `assets/app-icon-source.png.b64`（バーガンディ地に白ハンガー、512x512の生成元PNGをbase64化したもの）から作る。Node だけで動き、生成したPNGはリポジトリに入れない。絵柄を変えるときは生成元PNGをbase64化して差し替え、`public/favicon.svg` も合わせる（詳細はスクリプトの冒頭を参照）。
 
 ### 商品ページURLの取り込み
 
