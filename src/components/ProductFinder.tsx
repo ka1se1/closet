@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../lib/errors'
-import { describeCandidate, suggestionDocument, type ProductCandidate } from '../lib/products'
+import {
+  describeCandidate,
+  suggestionDocument,
+  toPickedProduct,
+  type ProductCandidate,
+} from '../lib/products'
 import type { RecognitionResult } from '../lib/recognize'
 import type { ImportedProduct } from '../lib/types'
 import { useStore } from '../store'
@@ -22,7 +27,8 @@ export function ProductFinder({
   onPick,
 }: {
   result: RecognitionResult
-  onPick: (url: string, product: ImportedProduct) => void
+  /** pageRead が false なら、ページを読み取れず、検索時の情報だけを渡している */
+  onPick: (url: string, product: ImportedProduct, pageRead: boolean) => void
 }) {
   const { repo } = useStore()
   const finding = useAction()
@@ -82,12 +88,14 @@ export function ProductFinder({
     })
   }
 
-  function pick(url: string) {
+  /** ページを読み取れない候補も、検索時の情報で取り込む。自動の読み取りを断る店があるため */
+  function pick(candidate: ProductCandidate) {
+    const { url } = candidate
     return picking.run(async () => {
-      const product = await loadPage(url)
+      const product = await loadPage(url).catch(() => null)
       // 待っている間に写真が変わったら、その写真の商品ではないので入れない
       if (!alive.current) return
-      onPick(url, product)
+      onPick(url, toPickedProduct(candidate, product), product !== null)
       setPicked(url)
     })
   }
@@ -125,8 +133,9 @@ export function ProductFinder({
             {rows.length}件の候補があります。正しい商品をタップすると、写真と情報を取り込みます。
           </p>
           {allFailed && (
-            <p className="form-error" role="alert">
+            <p className="notice" role="status">
               どの候補もページを読み取れませんでした。{rows[0].error}
+              候補を選べば、検索時の情報（名前や写真など）だけを取り込めます。
             </p>
           )}
           <ul className="candidates">
@@ -141,7 +150,7 @@ export function ProductFinder({
                     aria-pressed={picked === url}
                     aria-label={`「${title}」（${shop}）を選ぶ`}
                     disabled={picking.busy || finding.busy}
-                    onClick={() => pick(url)}
+                    onClick={() => pick(candidate)}
                   >
                     <Thumbnail url={image} />
                     <span className="candidate-text">
@@ -153,7 +162,9 @@ export function ProductFinder({
                       {picked === url && <span className="candidate-picked">取り込みました</span>}
                       {!product && (
                         <span className="recognition-note">
-                          {error ? 'ページを読み取れませんでした' : 'ページを読み取っています…'}
+                          {error
+                            ? 'ページを読み取れませんでした（検索時の情報を使います）'
+                            : 'ページを読み取っています…'}
                         </span>
                       )}
                     </span>
@@ -171,7 +182,7 @@ export function ProductFinder({
               )
             })}
           </ul>
-          {picking.error && !allFailed && (
+          {picking.error && (
             <p className="form-error" role="alert">
               この候補は取り込めませんでした。ほかの候補も選べます。{picking.error}
             </p>

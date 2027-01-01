@@ -621,7 +621,7 @@ it('商品候補: 押したときだけ探し、選んだ候補の写真と情�
           candidates: [
             { title: '候補A', url: 'https://a.jp/1', shop: 'A店', price: 9999 },
             { title: '候補B', url: 'https://b.jp/1', shop: null, price: 2000 },
-            { title: '候補C', url: 'https://c.jp/1', shop: 'C店', price: null },
+            { title: '候補C', url: 'https://c.jp/1', shop: 'C店', price: 3000, image_url: 'https://cdn.c.jp/1.jpg' },
           ],
           search_suggestions: ['<b id="chip">関連</b>'],
         },
@@ -676,14 +676,26 @@ it('商品候補: 押したときだけ探し、選んだ候補の写真と情�
   // 正解がないときの逃げ道は残る
   expect(document.querySelectorAll('.search-links a')).toHaveLength(3)
 
-  // 読み取れない候補を選んでも、ほかの候補を選べる
+  // ページを読み取れない候補も、検索時の写真と情報で取り込める。検索時の価格は入れない
+  const thumbnails = [...document.querySelectorAll('.candidate-image img')].map((i) => i.getAttribute('src'))
+  expect(thumbnails).toEqual(['https://a.jp/1.jpg', 'https://b.jp/1.jpg', 'https://cdn.c.jp/1.jpg'])
+  expect(pageText()).toContain('C店・¥3,000（検索時の情報）')
   await click('「候補C」（C店）を選ぶ')
-  await waitForText('この候補は取り込めませんでした')
-  expect(inputValues()).toContain('AIの名前')
+  await waitForText('ページは読み取れなかったため、検索時の情報で取り込みました。価格は入れていません。')
+  expect(document.querySelector('.candidate[aria-pressed=true]')?.textContent).toMatch(/候補C.*取り込みました/)
+  expect(pageText()).toContain('名前・購入場所を空いている項目に入れました。画像は「サイトの画像」に入れました。')
+  expect(inputValues()).toEqual(
+    expect.arrayContaining(['候補C', 'AI BRAND', 'C店', 'https://c.jp/1', 'https://cdn.c.jp/1.jpg']),
+  )
+  expect(inputValues()).not.toContain('3000')
+  expect([pressed('自分の写真'), pressed('サイトの画像')]).toEqual(['true', 'false'])
 
+  // 続けてほかの候補を選ぶと、入れ替わる
   await click('「商品A」（A店）を選ぶ')
-  await waitForText('取り込みました')
-  expect(pageText()).not.toContain('この候補は取り込めませんでした')
+  await waitFor(() => expect(inputValues()).toContain('商品A'))
+  expect(document.querySelector('.candidate[aria-pressed=true]')?.textContent).toMatch(/商品A.*取り込みました/)
+  expect(pageText()).not.toContain('検索時の情報で取り込みました')
+  for (const old of ['候補C', 'C店', 'https://cdn.c.jp/1.jpg']) expect(inputValues()).not.toContain(old)
   expect(inputValues()).toEqual(
     expect.arrayContaining(['商品A', 'ACME', '1980', 'A店', 'https://a.jp/1', 'https://a.jp/1.jpg']),
   )
@@ -735,8 +747,15 @@ it('商品候補: 上限・候補なし・全滅のそれぞれで、理由と�
   found = { body: { candidates: [{ title: '候補', url: 'https://a.jp/1', shop: null, price: null }] } }
   await click('候補を探し直す')
   await waitForText('どの候補もページを読み取れませんでした。断られました。')
+  expect(pageText()).toContain('検索時の情報（名前や写真など）だけを取り込めます')
   expect(document.querySelector('.search-suggestions')).toBeNull() // 前の検索の分は残さない
   expect(document.querySelectorAll('.search-links a')).toHaveLength(3)
+
+  // 写真が見つかっていない候補でも、情報は取り込み、写真がないことを伝える
+  await click('「候補」（a.jp）を選ぶ')
+  await waitForText('検索時の情報で取り込みました')
+  expect(pageText()).toContain('画像は見つかりませんでした')
+  expect(inputValues()).toEqual(expect.arrayContaining(['候補', 'https://a.jp/1']))
 })
 
 it('デモ: 見本の候補を選ぶと、通信せずにサイトの画像が入る', async () => {

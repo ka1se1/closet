@@ -381,11 +381,12 @@ export function createDemoRepo(): Repo {
     },
     // 検索はしない。Search Suggestions も、Google検索を使うときだけのものなので空
     findProducts: async () => ({
-      candidates: sampleProducts.map(({ url, name, site_name, price }) => ({
+      candidates: sampleProducts.map(({ url, name, site_name, price, image_url }) => ({
         url,
         title: name,
         shop: site_name,
         price,
+        image_url,
       })),
       suggestions: [],
     }),

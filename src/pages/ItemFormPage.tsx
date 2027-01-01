@@ -217,9 +217,14 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
    * 商品ページの内容をフォームへ入れる。すでに入力してある項目は上書きしない。
    * ただし、AIが推測したままの名前とブランドは置き換える。画像は「サイトの画像」の候補に
    * 入れるだけなので、前のものがあっても差し替える（自分の写真とメインの選択は変わらない）。
-   * pickedUrl は候補から選んだときのURLで、商品ページURL欄にも入れる
+   * pickedUrl は候補から選んだときのURLで、商品ページURL欄にも入れる。
+   * pageRead が false なら、ページを読み取れず、検索時の情報だけで取り込んだことを知らせる
    */
-  function applyProduct(product: ImportedProduct, pickedUrl: string | null = null) {
+  function applyProduct(
+    product: ImportedProduct,
+    pickedUrl: string | null = null,
+    pageRead = true,
+  ) {
     const now = latest.current // 待っている間に入力された分も消さないよう、最新の値で判断する
     const guess = aiGuess.current
     const undo = pickedUrl === null ? {} : lastPick.current
@@ -289,9 +294,14 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       product.price !== null && price === null
         ? `価格は円ではない（${product.currency}）ため、入れていません。`
         : ''
+    const source = pageRead
+      ? ''
+      : 'ページは読み取れなかったため、検索時の情報で取り込みました。価格は入れていません。'
     const filled =
-      labels.length > 0 ? `${labels.join('・')}を読み取り、空いている項目に入れました。` : ''
-    setImported(`${filled}${imageNote}${foreign}内容を確認し、カテゴリを選んで保存してください。`)
+      labels.length > 0
+        ? `${labels.join('・')}を${pageRead ? '読み取り、' : ''}空いている項目に入れました。`
+        : ''
+    setImported(`${source}${filled}${imageNote}${foreign}内容を確認し、カテゴリを選んで保存してください。`)
   }
 
   /** 「商品ページURL」欄のページを読み取る */
@@ -305,9 +315,9 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   }
 
   /** 選ばれた商品候補を入れる。ページの読み取りは、候補の一覧で済んでいる */
-  function pickProduct(url: string, product: ImportedProduct) {
+  function pickProduct(url: string, product: ImportedProduct, pageRead: boolean) {
     importing.clear()
-    applyProduct(product, url)
+    applyProduct(product, url, pageRead)
   }
 
   const cancelHref = item ? link(`/item/${item.id}`) : link('/')

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULTS as RECOGNIZE_DEFAULTS } from '../recognize-item/handler.ts'
 import { DEFAULTS, handle, LIMITS, parseLimit, type Config, type Deps } from './handler.ts'
-import { buildSearchText, MAX, parseQuery, productUrl, readPrice, readResults, type ProductQuery } from './search.ts'
+import { buildSearchText, MAX, parseQuery, pickImage, productUrl, readPrice, readResults, type ProductQuery } from './search.ts'
 
 const QUERY: ProductQuery = {
   name: 'adidas サンバOG',
@@ -16,7 +16,7 @@ const QUERY: ProductQuery = {
 const PAGE = 'https://shop.jp/products/samba'
 /** Tavily の検索結果の1件 */
 const RESULT = { title: 'サンバ OG', url: PAGE, content: '販売価格 ¥15,400（税込）', score: 0.9 }
-const FOUND = { title: 'サンバ OG', url: PAGE, shop: null, price: 15400 }
+const FOUND = { title: 'サンバ OG', url: PAGE, shop: null, price: 15400, image_url: null }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const answer = (...results: unknown[]) => json({ query: 'x', answer: null, images: [], results, response_time: 1 })
@@ -88,6 +88,7 @@ describe('handle', () => {
       country: 'japan',
       search_depth: 'basic',
       max_results: 10,
+      include_images: true,
     })
 
     // AI認識と同じ枠で、利用者本人のトークンで1回分を数える
@@ -373,6 +374,108 @@ describe('readPrice', () => {
   })
 })
 
+describe('pickImage', () => {
+  const pick = (...images: unknown[]) => pickImage(images, new URL(PAGE))
+  const PHOTO = 'https://cdn.shop.jp/a/1.jpg'
+
+  it('文字列でも { url } でも受け取り、形が違えば null', () => {
+    expect(pick(PHOTO)).toBe(PHOTO)
+    expect(pick({ url: PHOTO, description: '靴' })).toBe(PHOTO)
+    expect(pick(null, 1, {}, { url: 1 }, 'x', PHOTO)).toBe(PHOTO)
+    for (const images of [undefined, null, 'x', {}, []]) expect(pickImage(images, new URL(PAGE))).toBeNull()
+  })
+  it('https でないもの・長すぎるもの・商品の写真ではないものを除く', () => {
+    for (const url of [
+      'http://cdn.shop.jp/a/1.jpg',
+      'data:image/png;base64,AAAA',
+      'javascript:alert(1)',
+      'https://cdn.shop.jp:8443/a/1.jpg',
+      'https://u:p@cdn.shop.jp/a/1.jpg',
+      `https://cdn.shop.jp/${'a'.repeat(MAX.url)}.jpg`,
+      'https://cdn.shop.jp/products/Logo.png',
+      'https://cdn.shop.jp/img/cartIcon.png',
+      'https://cdn.shop.jp/favicon.png',
+      'https://cdn.shop.jp/sprite-2x.png',
+      'https://cdn.shop.jp/placeholder.jpg',
+      'https://cdn.shop.jp/no_image.jpg',
+      'https://cdn.shop.jp/_next/image?url=%2Flogo.png',
+      'https://cdn.shop.jp/a/1.svg',
+    ]) {
+      expect(pick(url), url).toBeNull()
+      expect(pick(url, PHOTO), url).toBe(PHOTO)
+    }
+    // ドメイン名や、ほかの単語の一部では除かない
+    for (const url of ['https://icon.jp/a/1.jpg', 'https://shop.jp/iconic-blanket.jpg']) expect(pick(url)).toBe(url)
+  })
+  it('ページ自身のURLは、書き方や引数が違っても除く', () => {
+    const page = new URL('https://www.buyma.com/r/-C1001/model:SAMBA/OG?af=713')
+    for (const url of [
+      page.href,
+      'https://www.buyma.com/r/-C1001/model:SAMBA/OG',
+      'https://buyma.com/r/-C1001/model%3ASAMBA/OG/?af=999&utm_source=x#top',
+    ]) {
+      expect(pickImage([url], page), url).toBeNull()
+      expect(pickImage([url, { url: PHOTO }], page), url).toBe(PHOTO)
+    }
+    // 引数で商品を指すページ
+    expect(pickImage(['https://shop.jp/?pid=123', PHOTO], new URL('https://shop.jp/?pid=123'))).toBe(PHOTO)
+    // ページの下に置かれた画像は除かない
+    expect(pick(`${PAGE}/1.jpg`)).toBe(`${PAGE}/1.jpg`)
+  })
+  it('画像ではないファイルを除き、拡張子のない画像は残す', () => {
+    for (const file of ['b.html', 'b.HTM?x=1', 'b.pdf', 'b.js', 'b.css', 'b.json', 'b.xml', 'b.mp4']) {
+      const url = `https://cdn.shop.jp/products/${file}`
+      expect(pick(url), url).toBeNull()
+      expect(pick(url, PHOTO), url).toBe(PHOTO)
+    }
+    for (const url of [
+      'https://item-shopping.c.yimg.jp/i/n/shop_abc-1',
+      'https://cdn.shop.jp/image.php?id=1',
+      'https://shop.jp/_next/image?url=%2Fa%2F1.jpg&w=640',
+    ]) {
+      expect(pick(url), url).toBe(url)
+    }
+  })
+  it('品番が同じもの、商品用の置き場所のもの、の順に優先し、差がなければ先のものにする', () => {
+    const page = new URL('https://www.adidas.jp/%E3%82%B5%E3%83%B3%E3%83%90-og-samba-og/JI2725.html')
+    const same = 'https://assets.adidas.com/images/x/JI2725_01_standard.jpg'
+    const other = 'https://assets.adidas.com/images/products/IG1025_01.jpg'
+    const banner = 'https://assets.adidas.com/images/banner.jpg'
+    expect(pickImage([banner, PHOTO, other, same], page)).toBe(same)
+    expect(pickImage([banner, PHOTO, other], page)).toBe(other)
+    expect(pickImage([banner, PHOTO, 'https://cdn.shop.jp/a/2.jpg'], page)).toBe(PHOTO)
+    expect(pickImage([banner], page)).toBeNull()
+  })
+  it('ポップアップや宣伝の画像を除き、ほかになければ null', () => {
+    for (const url of [
+      'https://cdn-assets.buyma.com/contents/premium-members/images/popup_pc.png',
+      'https://cdn.shop.jp/img/pop-up.jpg',
+      'https://cdn.shop.jp/img/modal_bg.png',
+      'https://cdn.shop.jp/products/Banner.jpg',
+      'https://cdn.shop.jp/img/top_bnr.jpg',
+      'https://cdn.shop.jp/campaign/1.jpg',
+      'https://cdn.shop.jp/img/promo1.jpg',
+      'https://cdn.shop.jp/items/coupon.png',
+      'https://cdn.shop.jp/_next/image?url=%2Fpopup.png',
+    ]) {
+      expect(pick(url), url).toBeNull()
+      expect(pick(url, PHOTO), url).toBe(PHOTO)
+    }
+    // ドメイン名では除かない
+    expect(pick('https://promo.shop.jp/a/1.jpg')).toBe('https://promo.shop.jp/a/1.jpg')
+  })
+  it('宣伝の言葉があっても、品番が同じものと、素材のモダールらしいものは後回しにとどめる', () => {
+    const page = new URL('https://shop.jp/products/JI2725')
+    const campaign = 'https://cdn.shop.jp/campaign/JI2725.jpg'
+    const same = 'https://cdn.shop.jp/a/JI2725.jpg'
+    expect(pickImage([campaign], page)).toBe(campaign)
+    expect(pickImage([campaign, same], page)).toBe(same)
+    const modal = 'https://cdn.shop.jp/products/modal-tee.jpg'
+    expect(pick(modal)).toBe(modal)
+    expect(pick(modal, PHOTO)).toBe(PHOTO)
+  })
+})
+
 describe('readResults', () => {
   const candidates = (...results: unknown[]) => readResults({ results })?.candidates
 
@@ -406,6 +509,14 @@ describe('readResults', () => {
     expect(shop('https://item.rakuten.co.jp/shop/abc/')).toBe('楽天市場')
     expect(shop('https://www.uniqlo.com/jp/ja/products/E1/00')).toBe('ユニクロ')
     expect(shop('https://notuniqlo.com/products/a')).toBeNull()
+  })
+  it('それぞれのページの画像から、写真を1つ付ける', () => {
+    const images = ['https://shop.jp/logo.png', 'http://shop.jp/products/1.jpg', { url: 'https://shop.jp/products/2.jpg' }]
+    expect(candidates({ ...RESULT, images })).toEqual([{ ...FOUND, image_url: 'https://shop.jp/products/2.jpg' }])
+  })
+  it('画像にページ自身のURLしかなければ、画像なしにする', () => {
+    const url = 'https://www.buyma.com/r/-C1001/model:SAMBA/OG?af=713'
+    expect(candidates({ ...RESULT, url, images: [url] })).toEqual([{ ...FOUND, url, image_url: null }])
   })
   it('題名を整え、抜粋から読めない価格は null にする', () => {
     expect(candidates({ ...RESULT, title: ' サンバ\n OG ', content: undefined })).toEqual([{ ...FOUND, price: null }])

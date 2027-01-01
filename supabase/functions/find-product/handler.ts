@@ -201,6 +201,7 @@ async function callTavily(
         country: 'japan',
         search_depth: 'basic', // 消費の少ないほう
         max_results: MAX_RESULTS,
+        include_images: true, // 各ページの画像のURL。import-url が断られる店でも写真を出すため
       }),
       signal,
     })

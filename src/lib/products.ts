@@ -10,6 +10,8 @@ export type ProductCandidate = {
   shop: string | null
   /** 円。検索結果の抜粋から読んだ値なので、表示だけに使い、フォームには入れない */
   price: number | null
+  /** 検索で見つかった画像。商品ページから写真を読み取れないときに使う */
+  image_url: string | null
 }
 
 export type FoundProducts = {
@@ -42,7 +44,8 @@ export function parseProducts(body: unknown): FoundProducts | null {
     const url = safeHttpUrl(text(c?.url))
     if (!title || !url || found.has(url)) continue
     const price = typeof c?.price === 'number' && c.price > 0 ? Math.round(c.price) : null
-    found.set(url, { title, url, shop: text(c?.shop), price })
+    const image_url = safeHttpUrl(text(c?.image_url))
+    found.set(url, { title, url, shop: text(c?.shop), price, image_url })
   }
   return {
     candidates: [...found.values()].slice(0, 5),
@@ -73,6 +76,18 @@ export function describeCandidate(c: ProductCandidate, product: ImportedProduct 
     shop: product?.site_name ?? c.shop ?? new URL(c.url).hostname.replace(/^www\./, ''),
     price:
       formatPrice(price) ?? (c.price === null ? null : `${formatPrice(c.price)}（検索時の情報）`),
-    image: safeHttpUrl(product?.image_url ?? null),
+    image: safeHttpUrl(product?.image_url ?? null) ?? c.image_url,
+  }
+}
+
+/**
+ * 選んだ候補からフォームに入れる内容。商品ページを読み取れていればそれを使い、足りない写真だけを
+ * 検索時のもので補う。読み取れなければ検索時の情報を使うが、価格は今の価格とは限らないので入れない
+ */
+export function toPickedProduct(c: ProductCandidate, product: ImportedProduct | null): ImportedProduct {
+  if (product) return { ...product, image_url: safeHttpUrl(product.image_url) ?? c.image_url }
+  return {
+    url: c.url, name: c.title, brand: null, image_url: c.image_url,
+    price: null, currency: null, site_name: c.shop,
   }
 }

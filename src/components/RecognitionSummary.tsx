@@ -13,7 +13,7 @@ export function RecognitionSummary({
   result: RecognitionResult
   rows: FillRow[]
   demo: boolean
-  onPickProduct: (url: string, product: ImportedProduct) => void
+  onPickProduct: (url: string, product: ImportedProduct, pageRead: boolean) => void
 }) {
   const searches = buildSearchLinks(result.search_keywords)
   const filled = rows.filter((r) => r.filled).length

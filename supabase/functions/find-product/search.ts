@@ -31,6 +31,8 @@ export type Candidate = {
   shop: string | null
   /** 円。検索結果の抜粋から読んだ値なので、今の価格とは限らない */
   price: number | null
+  /** 検索サービスがページから見つけた画像。商品の写真とは限らない */
+  image_url: string | null
 }
 
 const record = (v: unknown): Record<string, unknown> =>
@@ -139,17 +141,22 @@ export function productUrl(input: unknown): URL | null {
   return url
 }
 
-/** 同じページかを比べるための形。www・末尾の/・引数の順・文字の表し方の違いを無視する */
-function urlKey(url: URL): string {
+/** 場所（ドメインとパス）を比べるための形。www・末尾の/・文字の表し方の違いを無視する */
+function placeKey(url: URL): string {
   let path = url.pathname.replace(/\/+$/, '')
   try {
-    path = decodeURI(path)
+    path = decodeURIComponent(path)
   } catch {
     // 読めない表記は、そのまま比べる
   }
+  return `${url.hostname.toLowerCase().replace(/^www\./, '')}${path}`
+}
+
+/** 同じページかを比べるための形。placeKey に加えて、引数の順の違いを無視する */
+function urlKey(url: URL): string {
   const params = new URLSearchParams(url.searchParams)
   params.sort()
-  return `${url.hostname.toLowerCase().replace(/^www\./, '')}${path}?${params}`
+  return `${placeKey(url)}?${params}`
 }
 
 // ------------------------------------------------------------- 応答の読み取り
@@ -198,6 +205,66 @@ export function readPrice(content: unknown): number | null {
   return labeled && amounts.size === 1 && price > 0 && price < 1e8 ? price : null
 }
 
+/** 商品の写真ではない画像（ロゴ・アイコン・読み込み中の仮の画像など）に使われる言葉 */
+const NOT_PHOTO =
+  /logo|icon(?!ic)|sprite|placeholder|spacer|blank(?!et)|loading|dummy|no[-_]?(?:image|img|photo)|now[-_]?printing|coming[-_]?soon|\.(?:svg|ico)$/i
+
+/** 宣伝やお知らせの画像に使われる言葉。商品の写真のこともあるので、品番が同じなら後回しにとどめる */
+const PROMOTION = /pop[-_]?up|banner|bnr|campaign|promo|coupon/
+/** お知らせの小窓。素材の名前（モダール）でもあるので、商品用の置き場所のものも後回しにとどめる */
+const MODAL = /modal/
+
+/** 画像ではないファイルの拡張子。拡張子のない画像や、.php などで画像を返すURLもあるので、確かなものだけ */
+const NOT_IMAGE_FILE = /\.(?:html?|pdf|js|css|json|xml|mp4|webm|mov)$/i
+
+/** ページのURLにある品番らしい部分（JI2725 など）。画像のURLにもあれば、その商品の写真とみなせる */
+function productCodes({ pathname, search }: URL): string[] {
+  const text = `${pathname} ${search}`.toLowerCase().replace(/%[\da-f]{2}/g, ' ')
+  const words = (text.match(/[a-z\d]{5,}/g) ?? []).filter((w) => /\d/.test(w))
+  return [...words, ...(text.match(/\d{5,}/g) ?? [])]
+}
+
+/**
+ * ページの画像から、商品の写真らしいものを1つ選ぶ。品番が同じもの、商品用の置き場所のもの、の順に
+ * 優先し、差がなければ先にあるもの。宣伝などの画像しかなければ null。images は、URLの配列と { url } の配列のどちらでもよい
+ */
+export function pickImage(images: unknown, page: URL): string | null {
+  if (!Array.isArray(images)) return null
+  const codes = productCodes(page)
+  const pagePlace = placeKey(page)
+  let best: { href: string; score: number } | null = null
+  for (const image of images as unknown[]) {
+    const input = typeof image === 'string' ? image : record(image).url
+    if (typeof input !== 'string' || input.length > MAX.url) continue
+    let url: URL
+    try {
+      url = new URL(input.trim())
+    } catch {
+      continue
+    }
+    // import-url が取得できる形に合わせる
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) continue
+    if (url.href.length > MAX.url) continue
+    // ページ自身のURLが混ざることがある。計測用などの引数だけが違っても、ページとみなす
+    if (placeKey(url) === pagePlace || NOT_IMAGE_FILE.test(url.pathname)) continue
+    // 店のドメイン名に含まれる言葉では判断しない
+    if (NOT_PHOTO.test(url.pathname) || NOT_PHOTO.test(url.search)) continue
+    const path = `${url.pathname}${url.search}`.toLowerCase()
+    const sameCode = codes.some((c) => path.includes(c))
+    const productPlace = /product|goods|item/.test(path)
+    const promotion = PROMOTION.test(path)
+    const modal = MODAL.test(path)
+    if (!sameCode && (promotion || (modal && !productPlace))) continue
+    const score =
+      (sameCode ? 4 : 0) +
+      (productPlace ? 2 : 0) -
+      (promotion || modal || path.includes('avatar') ? 3 : 0) -
+      (/thumb/.test(path) ? 1 : 0)
+    if (!best || score > best.score) best = { href: url.href, score }
+  }
+  return best?.href ?? null
+}
+
 /** 検索結果の件数（ログ用）と、商品ページらしいものだけの候補。形が想定外なら null */
 export function readResults(body: unknown): { found: number; candidates: Candidate[] } | null {
   const { results } = record(body)
@@ -207,7 +274,13 @@ export function readResults(body: unknown): { found: number; candidates: Candida
     const url = productUrl(r.url)
     const title = clean(r.title, MAX.title)
     if (!url || !title || out.has(urlKey(url))) continue
-    out.set(urlKey(url), { title, url: url.href, shop: shopName(url), price: readPrice(r.content) })
+    out.set(urlKey(url), {
+      title,
+      url: url.href,
+      shop: shopName(url),
+      price: readPrice(r.content),
+      image_url: pickImage(r.images, url),
+    })
     if (out.size === MAX.candidates) break
   }
   return { found: results.length, candidates: [...out.values()] }
