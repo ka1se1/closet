@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { BackIcon } from '../components/icons'
 import { ItemImage } from '../components/ItemImage'
-import { ColorDot, ConfirmDialog, FavoriteButton, WearAction } from '../components/parts'
+import { ColorDot, ConfirmDialog, EditLink, FavoriteButton, WearAction } from '../components/parts'
 import { resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
 import {
@@ -19,7 +19,7 @@ import type { ClosetItem } from '../lib/types'
 import { useHref, useStore } from '../store'
 
 export function ItemPage({ item }: { item: ClosetItem }) {
-  const { data, deleteItem, logWear, deleteWear } = useStore()
+  const { data, offline, deleteItem, logWear, deleteWear } = useStore()
   const todayLog = data.wearLogs.find((l) => l.item_id === item.id && l.worn_on === dateKey())
   const link = useHref()
   const [confirming, setConfirming] = useState(false)
@@ -137,6 +137,7 @@ export function ItemPage({ item }: { item: ClosetItem }) {
             <button
               type="button"
               className="button button-outline"
+              disabled={offline !== null}
               onClick={() => {
                 setError(null)
                 setConfirming(true)
@@ -144,9 +145,9 @@ export function ItemPage({ item }: { item: ClosetItem }) {
             >
               削除
             </button>
-            <a className="button button-accent" href={link(`/item/${item.id}/edit`)}>
+            <EditLink className="button button-accent" path={`/item/${item.id}/edit`}>
               編集
-            </a>
+            </EditLink>
           </div>
         </div>
       </article>

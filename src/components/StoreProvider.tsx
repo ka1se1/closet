@@ -1,64 +1,128 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { errorMessage } from '../lib/errors'
+import { errorMessage, isNetworkError } from '../lib/errors'
 import { dateKey } from '../lib/format'
-import { createRevision, needsReload } from '../lib/refresh'
+import { loadSnapshot, OFFLINE_MESSAGE, offlineRepo, saveSnapshot, type Offline } from '../lib/offline'
+import { createRevision, needsReload, RETRY_EVERY_MS } from '../lib/refresh'
 import type { AppData, Repo } from '../lib/types'
 import { applyCounters, mergeLogs } from '../lib/wear'
 import { StoreContext, useToast, type Store } from '../store'
 
-type Props = { repo: Repo; email: string | null; onLogout?: () => void; children: ReactNode }
+type Props = {
+  repo: Repo
+  /** データを端末に残すときの持ち主。デモでは渡さず、何も残さない */
+  userId?: string
+  email: string | null
+  onLogout?: () => void
+  children: ReactNode
+}
 
-export function StoreProvider({ repo, email, onLogout, children }: Props) {
+export function StoreProvider({ repo: onlineRepo, userId, email, onLogout, children }: Props) {
   const toast = useToast()
-  const [data, setData] = useState<AppData | null>(null)
+  // 圏外と分かっていれば、読み込みの失敗を待たずに、端末に残したデータを出す
+  const [initial] = useState(() => (userId && !navigator.onLine ? loadSnapshot(userId) : null))
+  const [data, setData] = useState<AppData | null>(initial?.data ?? null)
+  const [offline, setOffline] = useState<Offline | null>(
+    initial && { savedAt: initial.savedAt, disconnected: true },
+  )
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [pendingFavorites] = useState(() => new Set<string>())
-  const loadedAt = useRef<number | null>(null)
+  const loadedAt = useRef<number | null>(initial?.savedAt ?? null)
   const [revision] = useState(createRevision)
 
-  useEffect(() => {
-    let active = true
-    repo.load().then(
-      (d) => {
-        if (!active) return
-        loadedAt.current = Date.now()
-        setData(d)
-      },
-      (e) => active && setError(errorMessage(e)),
-    )
-    return () => {
-      active = false
-    }
-  }, [repo, attempt])
+  const isOffline = offline !== null
+  const repo = useMemo(() => (isOffline ? offlineRepo(onlineRepo) : onlineRepo), [isOffline, onlineRepo])
 
-  // 画面に戻ったとき、時間がたっていれば読み直す。ほかの端末での変更を取り込むため
+  // 最新のデータを読み込めていない（オフライン表示かエラー画面）。つながりしだい読み直す
+  const stuck = useRef(false)
+  useEffect(() => {
+    stuck.current = isOffline || error !== null
+  }, [isOffline, error])
+
   useEffect(() => {
     let active = true
     let loading = false
-    const refresh = async () => {
-      if (document.visibilityState !== 'visible' || loading || !needsReload(loadedAt.current)) return
+    let retryNow = false
+
+    const load = async () => {
+      if (loading) return
       loading = true
       const before = revision.current()
       try {
-        const fresh = await repo.load()
+        const fresh = await onlineRepo.load()
         // 待っている間に保存などがあれば、それより古いかもしれないので捨てる
         if (active && revision.current() === before && pendingFavorites.size === 0) {
           loadedAt.current = Date.now()
           setData(fresh)
+          setOffline(null)
+          setError(null)
         }
-      } catch {
-        // 今の表示のまま使える。次に戻ってきたときにまた試す
+        retryNow = false
+      } catch (e) {
+        if (active) fail(e)
       } finally {
         loading = false
       }
+      if (active && retryNow) {
+        retryNow = false
+        void load()
+      }
     }
-    document.addEventListener('visibilitychange', refresh)
+
+    const fail = (e: unknown) => {
+      const disconnected = isNetworkError(e)
+      if (loadedAt.current !== null) {
+        // 今の表示のまま使える。つながらないときだけ、見るだけにする
+        const savedAt = loadedAt.current
+        setOffline((o) => (o || disconnected ? { savedAt, disconnected } : null))
+        return
+      }
+      const snapshot = userId ? loadSnapshot(userId) : null
+      if (!snapshot) {
+        setError(errorMessage(e))
+        return
+      }
+      loadedAt.current = snapshot.savedAt
+      setData(snapshot.data)
+      setOffline({ savedAt: snapshot.savedAt, disconnected })
+    }
+
+    // 画面に戻ったとき、時間がたっていれば読み直す。ほかの端末での変更を取り込むため
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      if (stuck.current || needsReload(loadedAt.current)) void load()
+    }
+    const onOnline = () => {
+      if (!stuck.current) return
+      retryNow = loading // 圏外のうちに始めた読み込みは失敗しうるので、そのときはすぐ試し直す
+      void load()
+    }
+    const onOffline = () => {
+      const savedAt = loadedAt.current
+      if (userId && savedAt !== null) setOffline({ savedAt, disconnected: true })
+    }
+    const timer = window.setInterval(() => {
+      if (stuck.current && document.visibilityState === 'visible') void load()
+    }, RETRY_EVERY_MS)
+
+    void load()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
     return () => {
       active = false
-      document.removeEventListener('visibilitychange', refresh)
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
     }
-  }, [repo, pendingFavorites, revision])
+  }, [onlineRepo, userId, attempt, pendingFavorites, revision])
+
+  // 読み込みのほか、保存や削除のあとの内容も残す
+  useEffect(() => {
+    if (!userId || !data || isOffline || loadedAt.current === null) return
+    saveSnapshot(userId, data, loadedAt.current)
+  }, [userId, data, isOffline])
 
   const update = useCallback((fn: (d: AppData) => AppData) => {
     revision.bump()
@@ -75,8 +139,11 @@ export function StoreProvider({ repo, email, onLogout, children }: Props) {
       repo,
       data,
       email,
+      offline,
 
+      // オフライン表示中は repo が理由を付けて失敗するので、ほかの操作は画面を書き換える前に止まる
       async toggleFavorite(item) {
+        if (offline) return toast(OFFLINE_MESSAGE)
         // 連打で応答順が入れ替わらないよう、同じアイテムは1件ずつ送る
         if (pendingFavorites.has(item.id)) return
         pendingFavorites.add(item.id)
@@ -192,7 +259,7 @@ export function StoreProvider({ repo, email, onLogout, children }: Props) {
         toast('コーデを削除しました。')
       },
     }
-  }, [data, email, pendingFavorites, repo, toast, update])
+  }, [data, email, offline, pendingFavorites, repo, toast, update])
 
   if (store) return <StoreContext value={store}>{children}</StoreContext>
 

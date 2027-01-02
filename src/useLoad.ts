@@ -9,7 +9,11 @@ export function useLoad<T>(load: () => Promise<T>) {
   useEffect(() => {
     let active = true
     load().then(
-      (d) => active && setData(() => d),
+      (d) => {
+        if (!active) return
+        setData(() => d)
+        setError(null)
+      },
       (e) => active && setError(errorMessage(e)),
     )
     return () => {
@@ -19,7 +23,8 @@ export function useLoad<T>(load: () => Promise<T>) {
   return {
     /** 読み込みが終わるまで undefined */
     data,
-    error,
+    /** 読み直しに失敗しても（途中でオフラインになったなど）、表示中のものがあれば null */
+    error: data === undefined ? error : null,
     setData,
     retry() {
       setError(null)

@@ -28,7 +28,7 @@ export function LogHeader({ active }: { active: 'log' | 'stats' }) {
 }
 
 export function LogPage() {
-  const { data, deleteWear } = useStore()
+  const { data, offline, deleteWear } = useStore()
   const link = useHref()
   const [limit, setLimit] = useState(DAYS_PER_PAGE)
   const [target, setTarget] = useState<{ entry: WearEntry; title: string } | null>(null)
@@ -93,6 +93,7 @@ export function LogPage() {
                       type="button"
                       className="text-link"
                       aria-label={`${formatLongDate(date)}の「${title}」を削除`}
+                      disabled={offline !== null}
                       onClick={() => {
                         removal.clear()
                         setTarget({ entry, title })

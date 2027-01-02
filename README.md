@@ -30,7 +30,8 @@ npm run build      # アイコンを作ってから dist/ に出力
 | `src/lib/router.ts` | ハッシュルーティング |
 | `src/lib/wear.ts` / `stats.ts` / `filter.ts` | 着用記録・統計・絞り込みの計算 |
 | `src/lib/recommendation.ts` / `weather.ts` | コーデの採点と天気の取得 |
-| `public/sw.js` | アプリ本体のキャッシュ |
+| `src/lib/offline.ts` | オフライン表示用のデータの保存と、操作の停止 |
+| `public/sw.js` | アプリ本体と写真のキャッシュ |
 | `supabase/migrations/` | DBの変更履歴 |
 | `src/lib/sharing.ts` | 招待コードとリンク |
 | `supabase/functions/import-url/` | 商品ページを読み取る Edge Function |
@@ -113,16 +114,24 @@ npx supabase gen types typescript --project-id <project-ref> > src/lib/database.
 - 気温の目安やフォーマル度が未入力の服は、カテゴリ・素材・名前から推定する。入力が増えるほど提案がよくなる。
 - 採用・見送りから重みを学ぶ仕組み（プラン5章の段階3）はない。
 
-### アプリ本体のキャッシュ
+### オフライン表示とキャッシュ
 
-- 画面を開くときは必ずネットワークを先に見て、つながらないか4秒かかるときだけキャッシュを使う。デプロイのたびに `sw.js` を変える必要はない。
-- 服のデータと写真はキャッシュしない。電波がないと、アプリは開くがデータは読み込めない。
+- アプリ本体は、画面を開くときに必ずネットワークを先に見て、つながらないか4秒かかるときだけキャッシュを使う。デプロイのたびに `sw.js` を変える必要はない。
+- 服のデータは、読み込みや変更のたびに localStorage の `closet:snapshot:<ユーザーID>` に残す（`src/lib/offline.ts`）。読み込めないときはそれを「いつ時点か」と一緒に出し、見るだけにする。変更・共有・AI認識・URLの取り込みは、送らずに理由を出す。オフラインでの変更をためて後で送る仕組みはない。
+- つながると自動で読み直して元に戻る（`online` イベントのほか、30秒ごとにも試す）。ログインの期限が切れていたときは、更新の待ち時間があるため1分半ほどかかることがある。
+- ログインの期限が切れていて圏外でも、端末にログインとデータが残っていれば見られる。ログアウトするか、サーバーにログインを拒否されると、データも写真も消える。
+- 写真は、画面に出したものだけを `sw.js` が残す（Storage の写真は400枚、ほかのサイトの画像は50枚まで）。一度も表示していない写真は、オフラインではシルエットになる。パートナーのクローゼットのデータは残さない。
+- `AppData` の形を変えたら、`src/lib/offline.ts` の `VERSION` を上げる。
 - やめるときは `sw.js` を消さず、次の内容に差し替えて公開する（消すだけでは、利用者の端末に残る）。
 
   ```js
   self.addEventListener('install', () => self.skipWaiting())
   self.addEventListener('activate', (e) =>
-    e.waitUntil(caches.delete('closet-shell').then(() => self.registration.unregister())),
+    e.waitUntil(
+      Promise.all(
+        ['closet-shell', 'closet-photos', 'closet-photos-external'].map((name) => caches.delete(name)),
+      ).then(() => self.registration.unregister()),
+    ),
   )
   ```
 

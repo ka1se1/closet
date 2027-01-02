@@ -3,6 +3,7 @@ import { Shell } from './components/Shell'
 import { Loading, StoreProvider } from './components/StoreProvider'
 import { demoRepo } from './lib/demo'
 import { errorMessage } from './lib/errors'
+import { clearOfflineData, hasOthersSnapshot, loadSnapshot, storedUser } from './lib/offline'
 import { createSupabaseRepo } from './lib/repo'
 import { parseHash, replaceRoute, useHash } from './lib/router'
 import { supabase } from './lib/supabase'
@@ -59,13 +60,27 @@ export default function App() {
       if (event === 'PASSWORD_RECOVERY') setRecovering(true)
       if (event === 'SIGNED_OUT') setRecovering(false)
       if (event === 'SIGNED_IN') setLinkError(null)
+      // ログインが端末から消えた（ログアウト、別のタブでのログアウト、サーバーの拒否）か、
+      // 別の人に替わったら、前の人のデータと写真を残さない。圏外で更新できないだけなら残す
+      if (session ? hasOthersSnapshot(session.user.id) : event === 'SIGNED_OUT' || !storedUser()) {
+        clearOfflineData()
+      }
       const user = session && { id: session.user.id, email: session.user.email ?? null }
       setAuth({ ready: true, user })
     })
     return () => data.subscription.unsubscribe()
   }, [toast])
 
-  const userId = auth.user?.id ?? null
+  // 圏外でログインの期限が切れていても、端末にデータがあれば見られるようにする。
+  // 更新の試行は30秒ほど続くので、圏外と分かっていれば結果を待たない
+  const offlineUser = useMemo(() => {
+    if (auth.user || (!auth.ready && navigator.onLine)) return null
+    const stored = storedUser()
+    return stored && loadSnapshot(stored.id) ? stored : null
+  }, [auth])
+  const user = auth.user ?? offlineUser
+
+  const userId = user?.id ?? null
   const repo = useMemo(() => (userId ? createSupabaseRepo(userId) : null), [userId])
 
   useEffect(() => {
@@ -73,8 +88,12 @@ export default function App() {
   }, [userId, route.page])
 
   const logout = async () => {
+    // 圏外では signOut に時間がかかることがあるので、先にデータを消して画面を閉じる
+    clearOfflineData()
+    setAuth({ ready: true, user: null })
     const { error } = await supabase.auth.signOut({ scope: 'local' })
-    if (error) toast(errorMessage(error))
+    // サーバーに知らせられなくても、この端末からログインが消えていれば済んでいる
+    if (error && storedUser()) toast(errorMessage(error))
     else replaceRoute('#/login')
   }
 
@@ -98,13 +117,13 @@ export default function App() {
         </StoreProvider>
       )
     }
-    if (!auth.ready) return <Loading />
-    if (!repo || !auth.user) {
+    if (!auth.ready && !user) return <Loading />
+    if (!repo || !user) {
       if (route.page === 'invite') return <InviteSignupPage key={route.code} code={route.code} />
       return <LoginPage notice={linkError} />
     }
     return (
-      <StoreProvider key={auth.user.id} repo={repo} email={auth.user.email} onLogout={logout}>
+      <StoreProvider key={user.id} repo={repo} userId={user.id} email={user.email} onLogout={logout}>
         <Shell route={route} hash={hash} onLogout={logout} />
       </StoreProvider>
     )

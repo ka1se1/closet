@@ -17,10 +17,13 @@ type Handler = (call: Call) => { status?: number; body: unknown; binary?: boolea
 let root: Root
 let calls: Call[]
 let handler: Handler
+/** true の間は圏外。通信はすべて失敗する */
+let disconnected = false
 
 beforeEach(() => {
+  disconnected = false
+  Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => !disconnected })
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('scrollTo', () => {})
   URL.createObjectURL = () => 'blob:test'
   URL.revokeObjectURL = () => {}
   HTMLDialogElement.prototype.showModal = function () {
@@ -32,6 +35,7 @@ beforeEach(() => {
   calls = []
   handler = () => undefined
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    if (disconnected) throw new TypeError('Failed to fetch')
     const url = new URL(input instanceof Request ? input.url : input)
     const call: Call = {
       method: init?.method ?? 'GET',
@@ -55,7 +59,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-function signIn() {
+function signIn(expires_at = 4102444800) {
   localStorage.setItem(
     'sb-iieewuqomlyzpuywgais-auth-token',
     JSON.stringify({
@@ -63,7 +67,7 @@ function signIn() {
       refresh_token: 'r',
       token_type: 'bearer',
       expires_in: 3600,
-      expires_at: 4102444800,
+      expires_at,
       user: USER,
     }),
   )
@@ -1327,4 +1331,120 @@ it('招待: 未ログインなら登録し、そのままログインする。�
       },
     }),
   )
+})
+
+const setOnline = (online: boolean) =>
+  act(async () => {
+    disconnected = !online
+    window.dispatchEvent(new Event(online ? 'online' : 'offline'))
+  })
+const SNAPSHOT = `closet:snapshot:${USER.id}`
+const isDisabled = (label: string) =>
+  [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)?.disabled
+
+/** 一度読み込んで端末にデータを残し、画面を閉じる */
+async function visitOnce() {
+  signIn()
+  handler = ({ path }) => (path === '/rest/v1/closet_items' ? { body: [STORED] } : undefined)
+  await open('#/')
+  await waitForText('シャツ')
+  expect(localStorage.getItem(SNAPSHOT)).toContain('シャツ')
+  await act(async () => root.unmount())
+}
+
+it('オフライン: 途中で切れたら見るだけになり、つながると読み直して元に戻る', async () => {
+  signIn()
+  let name = 'シャツ'
+  handler = ({ path }) =>
+    path === '/rest/v1/closet_items' ? { body: [{ ...STORED, name }] } : undefined
+  await open('#/item/i1')
+  await waitForText('着用回数')
+  expect(isDisabled('今日着た')).toBe(false)
+
+  await setOnline(false)
+  expect(document.querySelector('.offline-bar')?.textContent).toMatch(
+    /^オフラインです。\d+月\d+日 \d+:\d\d 時点のデータを/,
+  )
+  for (const label of ['今日着た', '削除', '編集']) expect(isDisabled(label)).toBe(true)
+  await click('シャツをお気に入りに登録')
+  await waitForText('オフライン表示中のため、この操作はできません')
+  await click('アイテムを追加')
+  expect(window.location.hash).toBe('#/item/i1')
+
+  name = '別端末の名前'
+  await setOnline(true)
+  await waitForText('別端末の名前')
+  expect(document.querySelector('.offline-bar')).toBeNull()
+  expect(isDisabled('削除')).toBe(false)
+  expect(writes()).toEqual([])
+})
+
+it('オフライン: 入力の途中で切れても、フォームを残して保存だけを止める', async () => {
+  await editStored()
+  await waitForText('アイテムを編集')
+  await fill('サイズ', 'L')
+  await setOnline(false)
+  await click('保存する')
+  await waitForText('オフライン表示中のため、この操作はできません')
+  expect(inputValues()).toContain('L')
+  await setOnline(true)
+  await waitFor(() => expect(document.querySelector('.offline-bar')).toBeNull())
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(patchBody()).toEqual({ size: 'L' })
+})
+
+it('オフライン: ログインの期限が切れていても開ける。ログアウトするとデータを消す', async () => {
+  await visitOnce()
+  disconnected = true
+  signIn(1)
+  await open('#/')
+  await waitForText('オフラインです')
+  expect(pageText()).toContain('シャツ')
+
+  await goTo('#/profile')
+  await click('ログアウト')
+  await waitForText('パスワードを忘れた方')
+  expect(localStorage.getItem(SNAPSHOT)).toBeNull()
+
+  // 後始末。つながったあと、期限切れのログインが端末から消えるまで待つ
+  handler = () => ({ status: 400, body: { error_code: 'refresh_token_not_found', msg: 'x' } })
+  disconnected = false
+  await act(() =>
+    vi.waitFor(() => expect(window.location.hash).toBe('#/login'), { timeout: 15_000, interval: 50 }),
+  )
+  expect(pageText()).toContain('パスワードを忘れた方')
+}, 20_000)
+
+it('オフライン: サーバーの不調でも前回のデータを出し、直ると元に戻る', async () => {
+  await visitOnce()
+  let fail = true
+  handler = ({ path }) => {
+    if (path !== '/rest/v1/closet_items') return undefined
+    return fail ? { status: 400, body: { message: 'x' } } : { body: [STORED] }
+  }
+  await open('#/')
+  await waitForText('最新のデータを読み込めません')
+  expect(pageText()).toContain('シャツ')
+  fail = false
+  await comeBack()
+  await waitFor(() => expect(document.querySelector('.offline-bar')).toBeNull())
+})
+
+it('オフライン: 別の人のデータは、ログインしたときに消す', async () => {
+  localStorage.setItem('closet:snapshot:someone', '{}')
+  await visitOnce()
+  expect(localStorage.getItem('closet:snapshot:someone')).toBeNull()
+})
+
+it('スクロール: 詳細は先頭から表示し、一覧に戻ると元の位置に戻す', async () => {
+  await open('#/demo')
+  await waitForText('デモ表示中')
+  const scroller = document.querySelector('.scroller')!
+  expect(scroller.contains(document.querySelector('.tabbar'))).toBe(false)
+  scroller.scrollTop = 300
+  await goTo('#/demo/item/demo-2')
+  expect(scroller.scrollTop).toBe(0)
+  await goTo('#/demo')
+  expect(scroller.scrollTop).toBe(300)
 })

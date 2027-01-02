@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { CheckIcon } from '../components/icons'
 import { Look, OutfitLook, OutfitThumb } from '../components/Look'
-import { ConfirmDialog, Segments, WearAction } from '../components/parts'
+import { ConfirmDialog, EditLink, Segments, WearAction } from '../components/parts'
 import { errorMessage } from '../lib/errors'
 import { dateKey, formatDate, formatLongDate } from '../lib/format'
 import { recommendationLabel } from '../lib/labels'
@@ -36,9 +36,9 @@ export function OutfitsPage() {
       <section>
         <div className="section-head">
           <h2 className="section-title">マイコーデ</h2>
-          <a className="text-link" href={link('/outfits/new')}>
+          <EditLink className="text-link" path="/outfits/new">
             コーデを作る
-          </a>
+          </EditLink>
         </div>
         {outfits.length > 0 ? (
           <MyOutfits outfits={outfits} />
@@ -73,7 +73,7 @@ export function OutfitSegments({ active }: { active: 'list' | 'suggest' }) {
 }
 
 function RecommendationCard({ rec, today = false }: { rec: Recommendation; today?: boolean }) {
-  const { setAccepted } = useStore()
+  const { offline, setAccepted } = useStore()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const p = parsePayload(rec.payload)
@@ -123,7 +123,7 @@ function RecommendationCard({ rec, today = false }: { rec: Recommendation; today
           type="button"
           className="button button-outline"
           aria-pressed={rec.accepted === false}
-          disabled={busy}
+          disabled={busy || offline !== null}
           onClick={() => decide(false)}
         >
           {rec.accepted === false && <CheckIcon />}
@@ -133,7 +133,7 @@ function RecommendationCard({ rec, today = false }: { rec: Recommendation; today
           type="button"
           className={rec.accepted === false ? 'button button-outline' : 'button button-accent'}
           aria-pressed={rec.accepted === true}
-          disabled={busy}
+          disabled={busy || offline !== null}
           onClick={() => decide(true)}
         >
           {rec.accepted === true && <CheckIcon />}
@@ -170,8 +170,7 @@ function MyOutfits({ outfits }: { outfits: Outfit[] }) {
 }
 
 function OutfitDetail({ outfit }: { outfit: Outfit }) {
-  const { data, logWear, deleteWear, deleteOutfit } = useStore()
-  const link = useHref()
+  const { data, offline, logWear, deleteWear, deleteOutfit } = useStore()
   const { complete, own } = outfitWear(outfit, data.wearLogs, dateKey())
   const [confirming, setConfirming] = useState(false)
   const removal = useAction()
@@ -209,6 +208,7 @@ function OutfitDetail({ outfit }: { outfit: Outfit }) {
         <button
           type="button"
           className="button button-outline"
+          disabled={offline !== null}
           onClick={() => {
             removal.clear()
             setConfirming(true)
@@ -216,9 +216,9 @@ function OutfitDetail({ outfit }: { outfit: Outfit }) {
         >
           削除
         </button>
-        <a className="button button-outline" href={link(`/outfits/${outfit.id}/edit`)}>
+        <EditLink className="button button-outline" path={`/outfits/${outfit.id}/edit`}>
           編集
-        </a>
+        </EditLink>
       </div>
       {confirming && (
         <ConfirmDialog

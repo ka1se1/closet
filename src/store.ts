@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { Offline } from './lib/offline'
 import { href } from './lib/router'
 import type {
   AppData,
@@ -12,9 +13,12 @@ import type {
 } from './lib/types'
 
 export type Store = {
+  /** オフライン表示中は、変更や通信の操作がすべて失敗するものに替わる */
   repo: Repo
   data: AppData
   email: string | null
+  /** 端末に残したデータを、見るだけで表示しているとき。通常は null */
+  offline: Offline | null
   /** 失敗時は元に戻し、トーストで知らせる */
   toggleFavorite(item: ClosetItem): Promise<void>
   /** 以下は失敗すると例外を投げる。表示は呼び出し側で行う */

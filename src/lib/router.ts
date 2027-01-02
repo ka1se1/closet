@@ -54,14 +54,25 @@ export function replaceRoute(hash: string) {
   window.location.replace(hash)
 }
 
+// スクロールするのは window ではなく、Shell の中の領域（下部タブを常に画面の下に置くため）
+let scroller: HTMLElement | null = null
 const scrollPositions = new Map<string, number>()
+
+/** Shell のスクロール領域に ref として渡す */
+export function setScroller(el: HTMLElement | null) {
+  scroller = el
+}
+
+export function setScrollTop(top: number) {
+  if (scroller) scroller.scrollTop = top
+}
 
 if (typeof window !== 'undefined') {
   let current = window.location.hash
   window.history.scrollRestoration = 'manual'
   // 画面が描き変わる前に、離れる画面のスクロール位置を控える
   window.addEventListener('hashchange', () => {
-    scrollPositions.set(current, window.scrollY)
+    scrollPositions.set(current, scroller?.scrollTop ?? 0)
     current = window.location.hash
   })
 }

@@ -9,7 +9,7 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>,
 )
 
-// 開発中はキャッシュが変更を隠してしまうので、本番だけで登録する
+// アプリ本体と写真のキャッシュ。開発中はキャッシュが変更を隠してしまうので、本番だけで登録する
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker

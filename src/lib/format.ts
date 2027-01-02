@@ -41,6 +41,14 @@ export function formatLongDate(value: string | null, now = new Date()): string |
   return `${year}${d.getMonth() + 1}月${d.getDate()}日 ${weekday(value)}曜日`
 }
 
+/** 「1月1日 9:05」。今年以外は年も付ける */
+export function formatDateTime(time: number, now = new Date()): string {
+  const d = new Date(time)
+  const year = d.getFullYear() === now.getFullYear() ? '' : `${d.getFullYear()}年`
+  const minutes = String(d.getMinutes()).padStart(2, '0')
+  return `${year}${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours()}:${minutes}`
+}
+
 /** 1回着るごとの金額。価格が未登録か、まだ着ていなければ null */
 export function costPerWear(price: number | null, wearCount: number | null): number | null {
   return price === null || !wearCount ? null : Math.round(price / wearCount)

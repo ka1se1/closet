@@ -33,12 +33,18 @@ export function errorCode(e: unknown): string {
   return typeof code === 'string' ? code : ''
 }
 
+const rawMessage = (e: unknown) =>
+  typeof e === 'object' && e !== null && 'message' in e ? String(e.message) : String(e)
+
+/** サーバーまで届かなかったか（圏外など）。サーバーが返したエラーは含めない */
+export const isNetworkError = (e: unknown) =>
+  /failed to fetch|load failed|networkerror|fetch failed/i.test(rawMessage(e))
+
 export function errorMessage(e: unknown): string {
   const known = BY_CODE.get(errorCode(e))
   if (known) return known
-  const message =
-    typeof e === 'object' && e !== null && 'message' in e ? String(e.message) : String(e)
-  if (/failed to fetch|load failed|networkerror|fetch failed/i.test(message)) {
+  const message = rawMessage(e)
+  if (isNetworkError(e)) {
     return '通信できませんでした。電波の状態を確認して、もう一度お試しください。'
   }
   // 自前の日本語メッセージはそのまま、それ以外は原因を追えるよう原文を添える

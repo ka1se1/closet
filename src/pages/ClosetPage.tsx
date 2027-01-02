@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { CloseIcon, SearchIcon } from '../components/icons'
 import { ItemImage } from '../components/ItemImage'
-import { ColorDot, FavoriteButton, Field } from '../components/parts'
+import { ColorDot, EditLink, FavoriteButton, Field } from '../components/parts'
 import { resolveColor } from '../lib/colors'
 import {
   activeFilterCount,
@@ -26,7 +26,6 @@ export function ClosetPage({
   setFilter: (f: ClosetFilter) => void
 }) {
   const { data } = useStore()
-  const link = useHref()
   const { items, profile } = data
   const visible = sortItems(filterItems(items, filter), filter.sort)
 
@@ -102,9 +101,9 @@ export function ClosetPage({
       ) : items.length === 0 ? (
         <div className="empty">
           <p>まだアイテムがありません。最初の1着を登録しましょう。</p>
-          <a className="button" href={link('/new')}>
+          <EditLink className="button" path="/new">
             アイテムを追加
-          </a>
+          </EditLink>
         </div>
       ) : (
         <div className="empty">

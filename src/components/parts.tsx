@@ -27,6 +27,31 @@ export function Segments<K extends string>({
   )
 }
 
+/** 作成・編集の画面へのリンク。オフライン表示中は押せないボタンにする */
+export function EditLink({
+  path,
+  className,
+  children,
+}: {
+  path: string
+  className: string
+  children: ReactNode
+}) {
+  const link = useHref()
+  if (useStore().offline) {
+    return (
+      <button type="button" className={className} disabled>
+        {children}
+      </button>
+    )
+  }
+  return (
+    <a className={className} href={link(path)}>
+      {children}
+    </a>
+  )
+}
+
 /** 「今日着た」ボタン。記録したあとは、その場で取り消せる */
 export function WearAction({
   done,
@@ -40,6 +65,7 @@ export function WearAction({
 }) {
   const toast = useToast()
   const link = useHref()
+  const offline = useStore().offline !== null
   const [busy, setBusy] = useState(false)
   async function run(action: () => Promise<void>) {
     setBusy(true)
@@ -57,7 +83,7 @@ export function WearAction({
         <button
           type="button"
           className="button button-full"
-          disabled={busy}
+          disabled={busy || offline}
           onClick={() => run(onWear)}
         >
           {busy ? '記録しています…' : '今日着た'}
@@ -72,7 +98,12 @@ export function WearAction({
         今日の着用を記録済み
       </p>
       {onUndo ? (
-        <button type="button" className="text-link" disabled={busy} onClick={() => run(onUndo)}>
+        <button
+          type="button"
+          className="text-link"
+          disabled={busy || offline}
+          onClick={() => run(onUndo)}
+        >
           取り消す
         </button>
       ) : (

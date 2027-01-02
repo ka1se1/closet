@@ -96,12 +96,30 @@ h3 {
   line-height: 1;
 }
 
-/* 枠組み */
+/* 枠組み。window ではなく .scroller の中だけを動かし、下部タブはその下に並べる。
+   position: fixed にすると、iOS でスクロール中やツールバーの伸縮時に、タブが画面の途中に浮くことがある */
 .shell {
-  min-height: 100vh;
-  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  height: 100vh; /* dvh に対応していないブラウザ用 */
+  height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: calc(var(--tabbar) + var(--safe-bottom) + 24px);
+}
+.scroller {
+  position: relative; /* 中の絶対配置の要素も、一緒に動かす */
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 24px;
+}
+.offline-bar {
+  flex: none;
+  padding: 8px var(--gutter);
+  background: var(--ink);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
 }
 .content {
   width: 100%;
@@ -141,9 +159,7 @@ h3 {
 
 /* 下部タブ */
 .tabbar {
-  position: fixed;
-  inset: auto 0 0;
-  z-index: 10;
+  flex: none;
   background: #fff;
   border-top: 1px solid var(--line);
   padding-bottom: var(--safe-bottom);
@@ -182,6 +198,9 @@ h3 {
   border-radius: 50%;
   background: var(--ink);
   color: #fff;
+}
+.tab[aria-disabled] {
+  opacity: 0.45;
 }
 
 /* 一覧 */

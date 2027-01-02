@@ -1,5 +1,6 @@
-// アプリ本体（index.html と、それが読み込むファイル）だけをキャッシュし、電波がなくても開けるようにする。
-// Supabase のデータ・服の写真・天気など、ほかのオリジンへの通信には触らない。
+// アプリ本体（index.html と、それが読み込むファイル）と、画面に出した服の写真をキャッシュし、
+// 電波がなくても見られるようにする。服のデータは src/lib/offline.ts が残すので、ここでは扱わない。
+// Supabase への読み書きや天気など、画像以外のほかのオリジンへの通信には触らない。
 //
 // 古い版で詰まらないための決まり:
 // * 画面を開くときは、必ずネットワークを先に見る。キャッシュは、つながらないか遅いときだけ使う
@@ -80,10 +81,65 @@ async function openApp(event) {
   return Promise.race([network.catch(() => cached), timeout])
 }
 
+// 写真のキャッシュ。アプリ本体の入れ替えで消えないよう、別の名前にする。src/lib/offline.ts と合わせる。
+// ほかのサイトの画像は中身を確かめられず、1枚で数MB使ったと数えるブラウザもあるので、少なめにする
+const PHOTOS = { name: 'closet-photos', limit: 400 }
+const EXTERNAL = { name: 'closet-photos-external', limit: 50 }
+
+/** ログアウトの回数。取得の途中で消されたら、そのあとで入れないために使う */
+let cleared = 0
+
+self.addEventListener('message', (event) => {
+  if (event.data !== 'clear-photos') return
+  cleared++
+  event.waitUntil(Promise.all([PHOTOS, EXTERNAL].map(({ name }) => caches.delete(name))))
+})
+
+async function storePhoto({ name, limit }, url, response, before) {
+  if (!response.ok && response.type !== 'opaque') return
+  if (cleared !== before) return
+  const cache = await caches.open(name)
+  await cache.put(url, response)
+  const keys = await cache.keys()
+  // 古く入れたものから消す
+  for (const request of keys.slice(0, Math.max(0, keys.length - limit))) await cache.delete(request)
+  if (cleared !== before) await caches.delete(name)
+}
+
+/** <img> は中身を確かめられない形で取得するので、CORS に対応した Storage からは取り直す */
+const fetchStored = (request) =>
+  // <img> がブラウザに残したキャッシュは CORS の確認に通らないことがあるため、使わない
+  fetch(request.url, { mode: 'cors', credentials: 'omit', cache: 'reload' }).catch(() => fetch(request))
+
+async function openPhoto(event, isStored) {
+  const { request } = event
+  const store = isStored ? PHOTOS : EXTERNAL
+  const before = cleared
+  const hit = await caches
+    .open(store.name)
+    .then((cache) => cache.match(request.url, { ignoreVary: true }))
+    .catch(() => undefined)
+  // Storage の写真は、差し替えるとファイル名も変わるので、確かめ直さない
+  if (hit && isStored) return hit
+
+  const network = isStored ? fetchStored(request) : fetch(request)
+  event.waitUntil(
+    // 容量不足などで残せなくても、表示には影響させない
+    network.then((res) => storePhoto(store, request.url, res.clone(), before)).catch(() => {}),
+  )
+  // ほかのサイトの画像は、残したものをすぐ出し、裏で新しくする
+  return hit ?? network
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'GET') return
   const url = new URL(request.url)
+  // 写真は <img> の表示だけを扱う。編集で使う fetch は CORS の確認が要るので、そのまま通す
+  if (url.origin !== SCOPE.origin && request.destination === 'image') {
+    event.respondWith(openPhoto(event, url.pathname.startsWith('/storage/v1/object/public/')))
+    return
+  }
   if (url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return
 
   const path = url.pathname.slice(SCOPE.pathname.length)
