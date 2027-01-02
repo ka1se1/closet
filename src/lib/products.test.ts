@@ -2,6 +2,7 @@ import { FunctionsHttpError } from '@supabase/supabase-js'
 import { expect, it } from 'vitest'
 import {
   describeCandidate,
+  lacksCloseMatch,
   parseProducts,
   productsErrorMessage,
   suggestionDocument,
@@ -12,6 +13,13 @@ const CANDIDATE = {
   title: 'サンバ', url: 'https://www.shop.jp/1', shop: null, image_url: null, similarity: null,
 }
 const PHOTO = 'https://cdn.shop.jp/found.jpg'
+
+it('見比べた候補の最高が低ければ、よく似た候補がないとみなす', () => {
+  const lacks = (...scores: (number | null)[]) => lacksCloseMatch(scores.map((similarity) => ({ similarity })))
+  for (const scores of [[0.4], [0.49, 0.3], [0.4, null]]) expect(lacks(...scores)).toBe(true)
+  // 見比べていないことは別に知らせるので、二重に出さない
+  for (const scores of [[], [null], [0.5], [0.3, 0.8, null]]) expect(lacks(...scores)).toBe(false)
+})
 
 it('候補の応答を確かめ、使えないものと重複を捨てる', () => {
   expect(parseProducts({ candidates: [] })).toEqual({ candidates: [], suggestions: [] })

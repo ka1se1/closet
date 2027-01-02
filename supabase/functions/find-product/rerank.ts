@@ -2,23 +2,26 @@
 // ここでの失敗は、検索そのものの失敗にしない。見比べられなければ null を返し、元の順のまま使う。
 
 import type { Deps } from './handler.ts'
-import { MAX, type Candidate, type Found } from './search.ts'
+import { MAX, toCandidate, type Candidate, type Found } from './search.ts'
 
 export const RERANK = {
   /** 残り時間がこれより短ければ、見比べない（画像の取得と、Gemini 1回の分） */
   minTotalMs: 10_000,
   /** 候補の画像1件にかけてよい時間。転送先の分も含む */
   thumbnailTimeoutMs: 5000,
+  /** 候補1件の画像を順に試すのにかけてよい合計の時間。1つの遅い店に、見比べる時間を取られないようにする */
+  thumbnailsTimeoutMs: 8000,
   maxThumbnailBytes: 1024 * 1024,
   maxRedirects: 3,
   /** Gemini 1回にかけてよい時間 */
   attemptTimeoutMs: 12_000,
   /** 残り時間がこれより短ければ、Gemini を呼ばない */
   minAttemptMs: 4000,
-  /** これより低ければ、別の商品とみなして外す */
-  minScore: 0.2,
-  /** すべて低いときに、利用者が判断できるように残す件数 */
-  keepWhenAllLow: 3,
+  /**
+   * これより低ければ、別の商品とみなして外す。すべて低くても残さない。柄の違う商品を
+   * 「候補」として出すより、見つからなかったと伝えて、Googleレンズなどに進んでもらうため
+   */
+  minScore: 0.3,
   /** 元の写真の大きさの上限（base64 を戻したあと）。recognize-item と同じ値にする */
   maxImageBytes: 2 * 1024 * 1024,
 }
@@ -117,9 +120,31 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-/** 候補の画像を取得する。取得できない、または使えない形式なら null */
-async function fetchThumbnail(input: string, { fetch }: Deps): Promise<Image | null> {
-  const signal = AbortSignal.timeout(RERANK.thumbnailTimeoutMs)
+/** 見慣れない名乗りの取得を403で断る店が多いため、ふつうのブラウザと同じ形にする */
+const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'
+
+/** 候補の画像を先頭から順に試し、最初に取得できたものを返す。どれも使えなければ null */
+async function fetchFirst({ image_urls, url }: Found, deps: Deps, deadline: number): Promise<Image | null> {
+  // 見比べる時間は残しておく
+  const end = Math.min(Date.now() + RERANK.thumbnailsTimeoutMs, deadline - RERANK.minAttemptMs)
+  for (const input of image_urls) {
+    const remaining = end - Date.now()
+    if (remaining <= 0) break
+    const image = await fetchThumbnail(input, url, Math.min(RERANK.thumbnailTimeoutMs, remaining), deps)
+    if (image) return image
+  }
+  return null
+}
+
+/** 画像を1つ取得する。page は候補のページ。取得できない、または使えない形式なら null */
+async function fetchThumbnail(
+  input: string,
+  page: string,
+  timeoutMs: number,
+  { fetch }: Deps,
+): Promise<Image | null> {
+  const signal = AbortSignal.timeout(timeoutMs)
   try {
     let url = thumbnailUrl(input)
     for (let hop = 0; url && hop <= RERANK.maxRedirects; hop++) {
@@ -128,7 +153,9 @@ async function fetchThumbnail(input: string, { fetch }: Deps): Promise<Image | n
         signal,
         // 利用者のトークンや個人情報は付けない
         headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; ClosetImporter/1.0)',
+          'User-Agent': USER_AGENT,
+          // 自分のサイトからの表示かを見る店がある。ページの場所までは伝えない
+          Referer: `${new URL(page).origin}/`,
           Accept: 'image/webp,image/png,image/jpeg',
         },
       })
@@ -162,7 +189,9 @@ const PROMPT = `あなたは服の写真を見比べるアシスタントです�
 
 - 元の写真では、中心に写っている服・靴・小物の1点だけを見ます。
 - 色、形、柄、ロゴの位置と形、ディテール（襟・ポケット・縫い目・ソール・金具など）の一致を見ます。背景、モデル、撮り方、明るさの違いは無視します。
-- score: 0〜1。1=同じ商品で色も同じ、0.7=同じ商品の色違いか、ほぼ見分けがつかない、0.4=似ているが別の商品、0.1=種類や雰囲気から違う。商品が写っていない画像は 0。
+- score: 0〜1。1=同じ商品で色も同じ、0.7=同じ商品の色違いか、ほぼ見分けがつかない、0.4=柄も色も近いが別の商品、0.1=種類や雰囲気から違う。商品が写っていない画像は 0。
+- 柄が違うもの（チェック柄と無地、グレンチェックとストライプなど）は、形や色が似ていても 0.2 以下にします。
+- 色が大きく違うものは 0.3 以下にします。ただし、柄・形・ディテールがすべて一致し、同じ商品の色違いだとはっきり分かるときだけは 0.7 にします。
 - same_product: 同じ商品（色違いは含めない）だと考えられるときだけ true。
 - index: 候補の番号。すべての候補を1回ずつ採点します。
 
@@ -292,7 +321,7 @@ export function shortlist(found: Found[]): Found[] {
 }
 
 /**
- * 元の写真に似ている順に並べる。明らかに違うものは外すが、すべて違うなら上位だけ残す。
+ * 元の写真に似ている順に並べる。違うものは外し、すべて違えば、見比べた候補は1件も残さない。
  * 見比べられなかった候補は、違うと分かったわけではないので、外さずに後ろへ置く
  */
 export function arrange(found: Found[], scores: Map<Found, Score>): Candidate[] {
@@ -302,13 +331,9 @@ export function arrange(found: Found[], scores: Map<Found, Score>): Candidate[] 
       return s ? [{ f, ...s }] : []
     })
     .sort((a, b) => b.score - a.score || Number(b.same) - Number(a.same))
-  const close = scored.filter((s) => s.score >= RERANK.minScore)
   return [
-    ...(close.length > 0 ? close : scored.slice(0, RERANK.keepWhenAllLow)).map(({ f, score }) => ({
-      ...f,
-      similarity: score,
-    })),
-    ...found.filter((f) => !scores.has(f)).map((f) => ({ ...f, similarity: null })),
+    ...scored.filter((s) => s.score >= RERANK.minScore).map(({ f, score }) => toCandidate(f, score)),
+    ...found.filter((f) => !scores.has(f)).map((f) => toCandidate(f, null)),
   ]
 }
 
@@ -329,7 +354,7 @@ export async function rerank(
   }
 
   const fetched = await Promise.all(
-    found.map(async (f) => ({ f, image: f.image_url ? await fetchThumbnail(f.image_url, deps) : null })),
+    found.map(async (f) => ({ f, image: await fetchFirst(f, deps, deadline) })),
   )
   const usable = fetched.flatMap(({ f, image }) => (image ? [{ f, image }] : []))
   if (usable.length === 0) {

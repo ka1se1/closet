@@ -14,8 +14,17 @@ export type ProductCandidate = {
   similarity: number | null
 }
 
-/** これより低ければ、別の商品かもしれないと知らせる。採点の基準では、0.4 が「似ているが別の商品」 */
+/** これより低ければ、別の商品かもしれないと知らせる。採点の基準では、0.4 が「柄も色も近いが別の商品」 */
 export const LOW_SIMILARITY = 0.5
+
+/**
+ * 写真と見比べたのに、よく似た候補がなかったか。見比べていない候補が混ざっていても、似ているとは
+ * 言えないので同じに扱う。1件も見比べていなければ、そのことを別に知らせているので false
+ */
+export function lacksCloseMatch(candidates: Pick<ProductCandidate, 'similarity'>[]): boolean {
+  const scores = candidates.flatMap((c) => c.similarity ?? [])
+  return scores.length > 0 && Math.max(...scores) < LOW_SIMILARITY
+}
 
 export type FoundProducts = {
   candidates: ProductCandidate[]

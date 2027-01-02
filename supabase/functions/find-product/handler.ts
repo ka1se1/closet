@@ -4,13 +4,16 @@
 
 import { MAX_BASE64, parseImage, rerank, type Image } from './rerank.ts'
 import {
-  buildSearchTexts,
+  buildSearchPlans,
   MAX,
+  MEDIA_DOMAINS,
   mergeResults,
   parseQuery,
   readResults,
+  toCandidate,
   type Candidate,
   type ProductQuery,
+  type SearchPlan,
 } from './search.ts'
 
 export type Config = {
@@ -58,8 +61,11 @@ export const LIMITS = {
 }
 
 const ENDPOINT = 'https://api.tavily.com/search'
-/** 検索1回で受け取る件数。一覧やSNSを除くと減るので、出す候補（最大5件）より多めに取る */
-const MAX_RESULTS = 10
+/**
+ * 検索1回で受け取る件数。一覧やSNSを除くと減り、柄の違う商品も混ざるので、多めに取る。
+ * 使うクレジットは件数によらず同じなので、Tavily の上限まで受け取る
+ */
+const MAX_RESULTS = 20
 
 const ALLOWED_ORIGIN = /^(?:https:\/\/ka1se1\.github\.io|http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?)$/
 
@@ -200,7 +206,7 @@ type Attempt = { body: unknown } | { error: FindError; retryable: boolean }
 
 /** Tavily を1回呼ぶ。label は、何回目かをログに残すためのもの */
 async function callTavily(
-  text: string,
+  plan: SearchPlan,
   label: string,
   signal: AbortSignal,
   { fetch, config }: Deps,
@@ -216,12 +222,15 @@ async function callTavily(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        query: text,
+        query: plan.text,
         topic: 'general', // country は general のときだけ使える
         country: 'japan',
         search_depth: 'basic', // 消費の少ないほう
         max_results: MAX_RESULTS,
         include_images: true, // 各ページの画像のURL。import-url が断られる店でも写真を出すため
+        exclude_domains: MEDIA_DOMAINS, // 記事に、20件の枠を使わせない
+        // 絞らない検索には付けない。ブランドの公式サイトも拾うため
+        ...(plan.includeDomains && { include_domains: plan.includeDomains }),
       }),
       signal,
     })
@@ -253,19 +262,24 @@ async function callTavily(
 
 type SearchResult = NonNullable<ReturnType<typeof readResults>>
 
-/** 1つの検索語で検索する。一時的な失敗なら、少し待って1回だけやり直す */
-async function search(text: string, label: string, deps: Deps, deadline: number): Promise<SearchResult> {
+/** 1件分の検索をする。一時的な失敗なら、少し待って1回だけやり直す */
+async function search(
+  plan: SearchPlan,
+  label: string,
+  deps: Deps,
+  deadline: number,
+): Promise<SearchResult> {
   const { sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = deps
   const attemptSignal = () =>
     AbortSignal.timeout(Math.min(LIMITS.attemptTimeoutMs, deadline - Date.now()))
-  let result = await callTavily(text, `1/2 query=${label}`, attemptSignal(), deps)
+  let result = await callTavily(plan, `1/2 query=${label}`, attemptSignal(), deps)
   if (
     'error' in result &&
     result.retryable &&
     deadline - Date.now() - LIMITS.retryDelayMs >= LIMITS.minRetryMs
   ) {
     await sleep(LIMITS.retryDelayMs)
-    result = await callTavily(text, `2/2 query=${label}`, attemptSignal(), deps)
+    result = await callTavily(plan, `2/2 query=${label}`, attemptSignal(), deps)
   }
   if ('error' in result) throw result.error
   const results = readResults(result.body)
@@ -282,9 +296,9 @@ async function findProducts(
   timeoutMs: number,
 ): Promise<{ candidates: Candidate[]; search_suggestions: string[] }> {
   const deadline = Date.now() + timeoutMs
-  const texts = buildSearchTexts(query)
+  const plans = buildSearchPlans(query)
   const settled = await Promise.allSettled(
-    texts.map((text, i) => search(text, `${i + 1}/${texts.length}`, deps, deadline)),
+    plans.map((plan, i) => search(plan, `${i + 1}/${plans.length}`, deps, deadline)),
   )
   const results = settled.flatMap((s) => (s.status === 'fulfilled' ? [s.value] : []))
   // 1つでも成功していれば続ける。すべて失敗したら、いちばん的を絞った1件目の理由を伝える
@@ -293,13 +307,13 @@ async function findProducts(
 
   const merged = mergeResults(results.map((r) => r.candidates), query)
   const ranked = image && (await rerank(image, merged, deps, deadline, query.hint))
-  const candidates = (ranked ?? merged.map((f) => ({ ...f, similarity: null }))).slice(0, MAX.candidates)
+  const candidates = (ranked ?? merged.map((f) => toCandidate(f, null))).slice(0, MAX.candidates)
   // 候補が出ないときに、検索で見つからないのか、商品ページでないと見て捨てたのかを見分ける。
   // kept は重複を除いた数、compared は返す候補のうち写真と見比べた数
   const found = results.reduce((sum, r) => sum + r.found, 0)
   const compared = candidates.filter((c) => c.similarity !== null).length
   console.log(
-    `find-product: queries=${results.length}/${texts.length} found=${found} kept=${merged.length} returned=${candidates.length} compared=${compared}`,
+    `find-product: queries=${results.length}/${plans.length} found=${found} kept=${merged.length} returned=${candidates.length} compared=${compared}`,
   )
   // Search Suggestions は Google検索を使うときだけのもの。画面との取り決めを変えないよう、空で返す
   return { candidates, search_suggestions: [] }

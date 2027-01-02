@@ -3,6 +3,7 @@ import { errorMessage } from '../lib/errors'
 import {
   canFindProducts,
   describeCandidate,
+  lacksCloseMatch,
   LOW_SIMILARITY,
   suggestionDocument,
   toPickedProduct,
@@ -153,7 +154,7 @@ export function ProductFinder({
       )}
       {rows?.length === 0 && !finding.busy && (
         <p className="notice" role="status">
-          商品ページの候補は見つかりませんでした。下のリンクから探して、URLを貼ってください。
+          写真とよく似た候補は見つかりませんでした。上の「Googleレンズで探す」のほうが当たることがあります。下の検索語から探して、URLを貼ることもできます。
         </p>
       )}
       {rows && rows.length > 0 && (
@@ -164,6 +165,12 @@ export function ProductFinder({
               ? '写真に似ている順に並べています。'
               : '写真とは見比べられなかったため、検索で見つかった順に並べています。'}
           </p>
+          {/* 件数だけを見て、正しい商品があると思わせない */}
+          {lacksCloseMatch(rows.map((r) => r.candidate)) && (
+            <p className="notice" role="status">
+              写真とよく似た候補は見つかっていません。下の候補は別の商品かもしれません。上の「Googleレンズで探す」のほうが当たることがあります。
+            </p>
+          )}
           {allFailed && (
             <p className="notice" role="status">
               どの候補もページを読み取れませんでした。{rows[0].error}

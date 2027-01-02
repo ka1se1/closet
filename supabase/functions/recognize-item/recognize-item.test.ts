@@ -416,6 +416,12 @@ describe('ヒント', () => {
     }
     expect(buildPrompt('')).toBe(PROMPT)
   })
+  it('具体的な柄と、柄や形の入った検索語を求める。ブランド名だけのヒントでも同じ', () => {
+    for (const rule of ['「チェック」だけで済ませず', '柄があれば必ず柄', 'ブランドと種類だけの検索語は']) {
+      expect(PROMPT).toContain(rule)
+    }
+    expect(buildPrompt('URBAN RESEARCH')).toContain('ブランド名だけなら ブランド+柄+形')
+  })
 })
 
 describe('normalize', () => {

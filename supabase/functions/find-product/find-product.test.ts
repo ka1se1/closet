@@ -5,14 +5,18 @@ import { cleanHint as cleanHintInRecognize, MAX as RECOGNIZE_MAX } from '../reco
 import { DEFAULTS, handle, LIMITS, parseLimit, type Config, type Deps } from './handler.ts'
 import { arrange, MAX_BASE64, readScores, RERANK, shortlist, thumbnailUrl } from './rerank.ts'
 import {
+  buildSearchPlans,
   buildSearchTexts,
   cleanHint,
   MAX,
+  MEDIA_DOMAINS,
   mergeResults,
   parseQuery,
   pickImage,
+  pickImages,
   productUrl,
   readResults,
+  SHOPPING_DOMAINS,
   type Found,
   type ProductQuery,
 } from './search.ts'
@@ -33,9 +37,32 @@ const ONE_TEXT = 'adidas サンバOG サンバ OG グレー 通販'
 const PAGE = 'https://shop.jp/products/samba'
 /** Tavily の検索結果の1件 */
 const RESULT = { title: 'サンバ OG', url: PAGE, content: '販売価格 ¥15,400（税込）', score: 0.9 }
-const FOUND = { title: 'サンバ OG', url: PAGE, shop: null, image_url: null }
+const FOUND = { title: 'サンバ OG', url: PAGE, shop: null, image_url: null, image_urls: [] }
 /** 画面に返す形。写真と見比べていない */
-const CANDIDATE = { ...FOUND, similarity: null }
+const CANDIDATE = { title: 'サンバ OG', url: PAGE, shop: null, image_url: null, similarity: null }
+/** 無地の商品ばかりが見つかった、白黒グレンチェックのコートの実際の認識結果（ヒントあり） */
+const COAT: ProductQuery = {
+  name: 'URBAN RESEARCH グレンチェックチェスターコート',
+  brand: 'URBAN RESEARCH',
+  category: 'outer',
+  pattern: 'チェック',
+  material: 'ウール',
+  colors: ['グレー', '黒', '白'],
+  tags: ['チェスターコート', 'グレンチェック', 'テーラード', 'シングル', 'ミドル丈'],
+  search_keywords: [
+    'URBAN RESEARCH チェスターコート', 'URBAN RESEARCH グレンチェックコート', 'グレンチェックチェスターコート',
+    'グレーのチェック柄コート', 'メンズウールコート',
+  ],
+  hint: 'URBAN RESEARCH',
+}
+/** 同じコートの、ヒントなし。ブランドは写真から読み取れない */
+const COAT_NO_HINT: ProductQuery = {
+  ...COAT,
+  name: 'グレンチェックチェスターコート',
+  brand: null,
+  search_keywords: ['チェスターコート', 'グレンチェックコート', 'グレーのチェック柄コート', 'glen plaid chesterfield coat'],
+  hint: undefined,
+}
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const answer = (...results: unknown[]) => json({ query: 'x', answer: null, images: [], results, response_time: 1 })
@@ -127,8 +154,9 @@ describe('handle', () => {
       topic: 'general',
       country: 'japan',
       search_depth: 'basic',
-      max_results: 10,
+      max_results: 20,
       include_images: true,
+      exclude_domains: MEDIA_DOMAINS,
     })
 
     // AI認識と同じ枠で、利用者本人のトークンで1回分を数える
@@ -165,11 +193,11 @@ describe('handle', () => {
     it('並行して検索し、結果を1つにまとめる。数えるのは1回分だけ', async () => {
       const waiting: (() => void)[] = []
       const { search, claim, call } = setup({
-        // 3件そろうまで返事をしない。順に検索していれば、ここで止まる
+        // 4件そろうまで返事をしない。順に検索していれば、ここで止まる
         search: async (init) => {
           await new Promise<void>((resolve) => {
             waiting.push(resolve)
-            if (waiting.length === 3) for (const go of waiting) go()
+            if (waiting.length === 4) for (const go of waiting) go()
           })
           return queryOf(init).includes('シューズ') ? answer(at(1), at(3)) : answer(at(1), at(2))
         },
@@ -179,8 +207,20 @@ describe('handle', () => {
       expect(r.candidates.map((c: Found) => c.url)).toEqual([at(1).url, at(2).url, at(3).url])
       expect(claim).toHaveBeenCalledTimes(1)
       expect(console.log).toHaveBeenLastCalledWith(
-        'find-product: queries=3/3 found=6 kept=3 returned=3 compared=0',
+        'find-product: queries=4/4 found=8 kept=3 returned=3 compared=0',
       )
+    })
+    it('販売サイトに絞る検索だけに、サイトの一覧を付けて送る', async () => {
+      const { search, call } = setup()
+      expect(await call({ query: COAT, hint: COAT.hint })).toMatchObject({ status: 200 })
+      const sent = search.mock.calls.map(([init]) => JSON.parse(String(init.body)))
+      expect(sent).toHaveLength(4)
+      for (const body of sent) expect(body.query).toContain('グレンチェック')
+      // 記事のサイトは、どの検索でも外す
+      expect(MEDIA_DOMAINS).toContain('mdpr.jp')
+      for (const body of sent) expect(body.exclude_domains).toEqual(MEDIA_DOMAINS)
+      const limited = sent.filter((body) => 'include_domains' in body)
+      expect(limited).toMatchObject([{ query: 'グレンチェック グレー チェスターコート', include_domains: SHOPPING_DOMAINS }])
     })
     it('一部が失敗しても続け、すべて失敗したら1件目の理由を伝える', async () => {
       const some = setup({
@@ -253,6 +293,31 @@ describe('handle', () => {
       expect(sent.redirect).toBe('manual')
       expect(new Headers(sent.headers).has('authorization')).toBe(false)
       expect(new Headers(sent.headers).has('x-goog-api-key')).toBe(false)
+      // 403を避けるため、候補のページからの表示と同じ形にする。ページの場所までは伝えない
+      expect(new Headers(sent.headers).get('referer')).toBe('https://shop.jp/')
+      expect(new Headers(sent.headers).get('user-agent')).toMatch(/^Mozilla\/5\.0 .*Chrome\//)
+      // 関数の中だけで使う項目は返さない
+      expect(Object.keys(r.candidates[0]).sort()).toEqual(['image_url', 'shop', 'similarity', 'title', 'url'])
+      const { text } = parts.at(-1)
+      for (const rule of ['柄が違うもの', '0.2 以下', '色が大きく違うものは 0.3 以下']) expect(text).toContain(rule)
+    })
+    it('画像が複数あれば順に試し、最初に取得できたもので見比べる。返す画像は先頭のまま', async () => {
+      const s = setup({
+        search: () => answer(page('a', [pic('a1'), pic('a2'), pic('a3')]), page('b', [pic('b1'), pic('b2')])),
+        image: (url) => {
+          if (url === pic('a1')) return json({}, 403)
+          // 画像がなくなり、トップページへ転送される店
+          if (url === pic('b1')) return new Response(null, { status: 302, headers: { location: 'https://shop.jp/' } })
+          return url === 'https://shop.jp/' ? thumb('text/html') : thumb()
+        },
+        ai: () => scores(0.9, 0.8),
+      })
+      const r = await s.call(body)
+      expect(brief(r)).toEqual([['a', 0.9], ['b', 0.8]])
+      expect(r.candidates[0].image_url).toBe(pic('a1'))
+      const urls = s.image.mock.calls.map(([url]) => url)
+      expect(urls).toEqual(expect.arrayContaining([pic('a1'), pic('a2'), pic('b1'), pic('b2')]))
+      expect(urls).not.toContain(pic('a3')) // 取得できたら、残りは試さない
     })
     it('ヒントを検索語の先頭と、見比べの指示に使う。なければ指示に足さない', async () => {
       const run = async (hint?: string) => {
@@ -270,10 +335,13 @@ describe('handle', () => {
       expect(plain.prompt).not.toContain('ヒント')
       expect(hinted.prompt.startsWith(plain.prompt)).toBe(true)
     })
-    it('すべて似ていなければ、上位を残す', async () => {
-      const four = () => answer(page('a'), page('b'), page('c'), page('d'))
-      const r = await setup({ search: four, image, ai: () => scores(0, 0.15, 0.1, 0.05) }).call(body)
-      expect(brief(r)).toEqual([['b', 0.15], ['c', 0.1], ['d', 0.05]])
+    it('すべて似ていなければ、見比べていない候補だけを残す。それもなければ0件', async () => {
+      const ai = () => scores(0, 0.29, 0.1)
+      const none = await setup({ search, image, ai }).call(body)
+      expect(none).toMatchObject({ status: 200, candidates: [] })
+      const four = () => answer(page('a'), page('b'), page('c'), page('plain', []))
+      const some = await setup({ search: four, image, ai }).call(body)
+      expect(brief(some)).toEqual([['plain', null]])
     })
     it('画像のない候補・取得できない候補・採点のない候補は、外さずに後ろへ置く', async () => {
       const s = setup({
@@ -315,9 +383,9 @@ describe('handle', () => {
       const order = [['a', null], ['b', null], ['c', null]]
 
       const second = setup({
-        search, image, config, ai: (_, url) => (url.includes('strong') ? json({}, 503) : scores(0.2, 0.9, 0.5)),
+        search, image, config, ai: (_, url) => (url.includes('strong') ? json({}, 503) : scores(0.4, 0.9, 0.5)),
       })
-      expect(brief(await second.call(body))).toEqual([['b', 0.9], ['c', 0.5], ['a', 0.2]])
+      expect(brief(await second.call(body))).toEqual([['b', 0.9], ['c', 0.5], ['a', 0.4]])
       expect(models(second)).toEqual(['strong', 'normal'])
 
       for (const ai of [
@@ -612,12 +680,13 @@ describe('buildSearchTexts', () => {
     expect(first({ search_keywords: [] })).toBe('adidas サンバOG グレー 通販')
     expect(first({ brand: null, name: null })).toBe('adidas サンバ OG グレー 通販')
   })
-  it('続けて、英語などの検索語と、ブランド+色+カテゴリで作る', () => {
+  it('続けて、英語などの検索語、ブランド+色+形、販売サイトに絞った色+形で作る', () => {
     const search_keywords = ['サンバOG', 'サンバ スエード', 'adidas Samba OG', 'グレー スニーカー']
-    expect(buildSearchTexts({ ...QUERY, search_keywords })).toEqual([
-      'adidas サンバOG 通販',
-      'adidas Samba OG',
-      'adidas グレー シューズ 通販',
+    expect(buildSearchPlans({ ...QUERY, search_keywords })).toEqual([
+      { text: 'adidas サンバOG 通販' },
+      { text: 'adidas Samba OG' },
+      { text: 'adidas グレー ローカット シューズ 通販' },
+      { text: 'グレー ローカット シューズ', includeDomains: SHOPPING_DOMAINS },
     ])
     // 日本語を含まないものがなければ、2つめの検索語を使う
     expect(buildSearchTexts({ ...QUERY, search_keywords: ['a', 'サンバ スエード', 'グレー 靴'] })[1]).toBe(
@@ -626,21 +695,24 @@ describe('buildSearchTexts', () => {
   })
   it('ブランドがなければ形の特徴で補い、手がかりが乏しければ減らす', () => {
     const plain = { ...QUERY, name: '白シャツ', brand: null, category: 'tops', colors: ['白'], search_keywords: [] }
-    expect(buildSearchTexts(plain)).toEqual(['白シャツ 白 通販', '白 ローカット トップス 通販'])
-    for (const over of [{ tags: [] }, { colors: [] }, { category: 'other' }, { category: null }]) {
+    // 服の種類は、カテゴリより具体的な名前から取る
+    expect(buildSearchTexts(plain)).toEqual(['白シャツ 白 通販', '白 ローカット シャツ'])
+    for (const over of [{ tags: [] }, { colors: [] }, { name: '白い服', category: null }]) {
       expect(buildSearchTexts({ ...plain, ...over })).toHaveLength(1)
     }
   })
-  it('ヒントがあれば、ヒントだけ、ヒント+色+カテゴリ、認識結果の順にする', () => {
+  it('ヒントがあれば、ヒントだけ、ヒント+色+形、認識結果の順にする', () => {
     expect(buildSearchTexts({ ...QUERY, hint: 'adidas Gazelle' })).toEqual([
       'adidas Gazelle 通販',
-      'adidas Gazelle グレー シューズ 通販',
+      'adidas Gazelle グレー ローカット シューズ 通販',
       ONE_TEXT,
+      'グレー ローカット シューズ',
     ])
-    // ブランド名だけでは広すぎるので、色とカテゴリを足す
+    // ブランド名だけでは広すぎるので、色と形を足す。形が分からなければ、ヒントを先頭にした検索は作らない
     expect(buildSearchTexts({ ...QUERY, hint: 'Adidas' }).slice(0, 2)).toEqual([
-      'Adidas グレー シューズ 通販', ONE_TEXT,
+      'Adidas グレー ローカット シューズ 通販', ONE_TEXT,
     ])
+    expect(buildSearchTexts({ ...QUERY, tags: [], hint: 'Adidas' })).toEqual([ONE_TEXT])
     // ほかに手がかりがなければ、ヒントだけで探す
     const none = { ...ONE, name: null, brand: null, colors: [], tags: [], search_keywords: [] }
     expect(buildSearchTexts({ ...none, hint: 'サンバOG' })).toEqual(['サンバOG 通販'])
@@ -652,11 +724,42 @@ describe('buildSearchTexts', () => {
     ).toEqual(['adidas samba og 通販'])
     expect(buildSearchTexts({ ...ONE, brand: null, name: '通販', search_keywords: [], colors: [] })).toEqual(['通販'])
   })
+  it('柄があれば、どの検索にも入れる。ブランドや色とカテゴリだけの広い検索は作らない', () => {
+    expect(buildSearchPlans(COAT)).toEqual([
+      { text: 'URBAN RESEARCH グレンチェック チェスターコート 通販' },
+      { text: 'グレンチェック グレー チェスターコート', includeDomains: SHOPPING_DOMAINS },
+      { text: 'URBAN RESEARCH グレンチェックコート' },
+      { text: 'グレンチェック グレー チェスターコート 通販' },
+    ])
+    expect(buildSearchPlans(COAT_NO_HINT)).toEqual([
+      { text: 'グレンチェック グレー チェスターコート', includeDomains: SHOPPING_DOMAINS },
+      { text: 'グレンチェックコート' },
+      { text: 'グレンチェックチェスターコート チェスターコート 通販' },
+      { text: 'グレンチェック グレー チェスターコート 通販' },
+    ])
+    // 型番やモデル名のヒントは、柄だけを足して先頭で使う
+    expect(buildSearchTexts({ ...COAT, hint: 'UR55-17K001' })[0]).toBe('UR55-17K001 グレンチェック 通販')
+    // 色も形も分からなくても、柄は入れる
+    const poor = { ...COAT, name: null, category: null, colors: [], tags: [], hint: undefined }
+    for (const text of buildSearchTexts(poor)) expect(text).toContain('チェック')
+  })
+  it('柄は、同じ系統の具体的なものを優先し、無地と、柄ではない言葉は使わない', () => {
+    const base = { ...COAT, name: 'コート', tags: [], search_keywords: [], hint: undefined }
+    const lead = (over: Partial<ProductQuery>) => buildSearchTexts({ ...base, ...over })[0]
+    expect(lead({ tags: ['千鳥格子'] })).toBe('URBAN RESEARCH 千鳥格子 コート 通販')
+    expect(lead({ search_keywords: ['houndstooth coat'] })).toBe('URBAN RESEARCH 千鳥格子 コート 通販')
+    expect(lead({ tags: ['ツイード', 'ドットボタン', 'ペイズリー'] })).toContain('RESEARCH チェック ')
+    expect(lead({ pattern: '水玉' })).toContain('RESEARCH 水玉 ')
+    expect(lead({ pattern: null, tags: ['ヒョウ柄'] })).toContain('RESEARCH ヒョウ柄 ')
+    for (const text of buildSearchTexts({ ...base, pattern: '無地', tags: ['ヘリンボーン'] })) {
+      expect(text).not.toContain('ヘリンボーン')
+    }
+  })
 })
 
 describe('mergeResults', () => {
   const found = (id: string, over: Partial<Found> = {}): Found => ({
-    title: id, url: `https://shop.jp/products/${id}`, shop: null, image_url: null, ...over,
+    title: id, url: `https://shop.jp/products/${id}`, shop: null, image_url: null, image_urls: [], ...over,
   })
   const IMAGE = 'https://cdn.shop.jp/a/1.jpg'
   const titles = (lists: Found[][], query: Partial<ProductQuery> = {}) =>
@@ -664,9 +767,26 @@ describe('mergeResults', () => {
 
   it('同じページを1件にし、画像はどちらかにあれば使う', () => {
     const a = found('a')
-    const again = found('a', { url: 'https://www.shop.jp/products/a/', image_url: IMAGE })
-    expect(mergeResults([[a], [again]], QUERY)).toEqual([{ ...a, image_url: IMAGE }])
+    const again = found('a', { url: 'https://www.shop.jp/products/a/', image_url: IMAGE, image_urls: [IMAGE] })
+    expect(mergeResults([[a], [again]], QUERY)).toEqual([{ ...a, image_url: IMAGE, image_urls: [IMAGE] }])
     expect(mergeResults([], QUERY)).toEqual([])
+    // 両方にあれば、先のものを先頭にして合わせる
+    const more = found('a', { image_url: 'x', image_urls: ['x', IMAGE, 'y', 'z'] })
+    expect(mergeResults([[again], [more]], QUERY)[0]).toMatchObject({ image_url: IMAGE, image_urls: [IMAGE, 'x', 'y'] })
+  })
+  it('柄の合う題名を、ブランドや形が同じだけの無地より前にする', () => {
+    const list = [
+      'URBAN RESEARCH チェスターコート ブラック', 'URBAN RESEARCH 無地 チェスターコート',
+      'URBAN RESEARCH チェスターコート NVY', "MEN'S BIGI WOOL GLEN PLAID COAT", '他店 グレンチェック コート グレー',
+      'URBAN RESEARCH タータンチェック マフラー',
+    ]
+    for (const query of [COAT, COAT_NO_HINT]) {
+      const sorted = mergeResults([list.map((title, i) => found(String(i), { title }))], query).map((f) => f.title)
+      // 柄の合う2件の間の順は、英語の検索語があるかどうかで変わってよい
+      expect(new Set(sorted.slice(0, 2))).toEqual(new Set([list[3], list[4]]))
+      // 違う色だけが書いてあるものは、自分の色のものより後ろ
+      expect(sorted.indexOf(list[2])).toBeGreaterThan(sorted.indexOf(list[0]))
+    }
   })
   it('複数の検索で見つかったもの、順位が高いもの、の順にする', () => {
     expect(titles([[found('x'), found('y'), found('z')], [found('z')]])).toEqual(['z', 'x', 'y'])
@@ -688,6 +808,20 @@ describe('mergeResults', () => {
     expect(titles(list)).toEqual(['adidas サンバ', 'adidas ガゼル'])
     expect(titles(list, { hint: 'adidas ガゼル' })).toEqual(['adidas ガゼル', 'adidas サンバ'])
   })
+  it('同じ服の種類を並べた長い題名は、知らない店のものだけ後ろにする。除きはしない', () => {
+    const stuffed =
+      'グレンチェック チェスターコート メンズ コート ロングコート ウールコート グレー 秋冬 アウター 大きいサイズ ビジネス カジュアル 防寒 厚手 おしゃれ 人気 新作 送料無料 激安 セール 通販'
+    const plain = 'グレンチェック チェスターコート'
+    const order = (title: string, over: Partial<Found> = {}) =>
+      titles([[found('s', { title, ...over }), found('p', { title: plain })]], COAT_NO_HINT)
+    expect(order(stuffed)).toEqual([plain, stuffed])
+    expect(order(stuffed, { shop: '楽天市場' })).toEqual([stuffed, plain])
+    // 長いだけ、繰り返しだけなら下げない
+    const long = stuffed.replace(' コート ロングコート', ' ロング丈')
+    const short = 'グレンチェック チェスターコート コート ロングコート ウールコート グレー'
+    expect([...long].length).toBeGreaterThanOrEqual(80)
+    for (const title of [long, short]) expect(order(title)).toEqual([title, plain])
+  })
   it('検索語に記号があっても壊れない', () => {
     expect(titles([[found('x'), found('c', { title: 'a+b (c) [d]' })]], { search_keywords: ['a+b (c) [d] \\ /'] })).toEqual([
       'a+b (c) [d]', 'x',
@@ -697,12 +831,12 @@ describe('mergeResults', () => {
 
 describe('見比べの部品', () => {
   const found = (title: string, image_url: string | null = 'https://cdn.shop.jp/a/1.jpg'): Found => ({
-    title, url: `https://shop.jp/products/${title}`, shop: null, image_url,
+    title, url: `https://shop.jp/products/${title}`, shop: null, image_url, image_urls: image_url ? [image_url] : [],
   })
 
-  it('画像のある候補を優先して8件まで残し、順は変えない', () => {
-    const list = [found('none', null), ...Array.from({ length: 9 }, (_, i) => found(String(i)))]
-    expect(shortlist(list).map((f) => f.title)).toEqual(['0', '1', '2', '3', '4', '5', '6', '7'])
+  it('画像のある候補を優先して12件まで残し、順は変えない', () => {
+    const list = [found('none', null), ...Array.from({ length: 13 }, (_, i) => found(String(i)))]
+    expect(shortlist(list).map((f) => f.title)).toEqual(Array.from({ length: 12 }, (_, i) => String(i)))
     expect(shortlist(list.slice(0, 3)).map((f) => f.title)).toEqual(['none', '0', '1'])
   })
   it('点が同じなら、同じ商品とされたものを前にする', () => {
@@ -711,6 +845,15 @@ describe('見比べの部品', () => {
     expect(arrange([a, b], scores).map((c) => c.title)).toEqual(['b', 'a'])
     // 境目の点は残す
     expect(arrange([a, b], new Map([[a, { score: RERANK.minScore, same: false }], [b, { score: 1, same: true }]]))).toHaveLength(2)
+  })
+  it('採点が0.3未満のものは、すべて低くても残さない。0.3ちょうどと、見比べていないものは残す', () => {
+    const [a, b, c] = [found('a'), found('b'), found('c')]
+    const brief = (x: number, y: number) =>
+      arrange([a, b, c], new Map([[a, { score: x, same: false }], [b, { score: y, same: false }]])).map((f) => [
+        f.title, f.similarity,
+      ])
+    expect(brief(0.29, 0.1)).toEqual([['c', null]])
+    expect(brief(0.29, 0.3)).toEqual([['b', 0.3], ['c', null]])
   })
   it('採点の想定外の値を捨てる', () => {
     const body = (text: string) => ({ candidates: [{ content: { parts: [{ text: '考え中', thought: true }, { text }] } }] })
@@ -788,10 +931,45 @@ describe('productUrl', () => {
         expect(productUrl(url), url).toBeNull()
       }
     }
+    // レビューの一覧も、商品用の置き場所と一緒でも除く
+    for (const url of [
+      'https://review.rakuten.co.jp/item/1/265761_10004384/1.1', 'https://review.shop.jp/products/123',
+      'https://shop.jp/review/item/1', 'https://shop.jp/reviews/123', 'https://shop.jp/products/123/Reviews',
+    ]) {
+      expect(productUrl(url), url).toBeNull()
+    }
     // 商品名の一部に同じ言葉があるだけなら除かない
     expect(productUrl('https://shop.jp/products/story-tee')).not.toBeNull()
+    expect(productUrl('https://shop.jp/products/review-coat')).not.toBeNull()
+    expect(productUrl('https://preview.shop.jp/products/a')).not.toBeNull()
     // 名前の一部が同じだけのサイトは除かない
     expect(productUrl('https://netflix.com/products/a')).not.toBeNull()
+  })
+})
+
+describe('記事のサイト', () => {
+  it('商品用の置き場所のように見えても、サブドメインも含めて除く', () => {
+    expect(productUrl('https://mdpr.jp/fashion/1652735')).toBeNull()
+    for (const domain of MEDIA_DOMAINS) {
+      for (const host of [domain, `www.${domain}`]) {
+        expect(productUrl(`https://${host}/products/1`), host).toBeNull()
+      }
+    }
+  })
+  it('知っている店・ブランド公式・百貨店の通販と、名前が似ているだけのサイトは除かない', () => {
+    for (const url of [
+      ...SHOPPING_DOMAINS.map((d) => `https://${d}/item/1`),
+      'https://www.uniqlo.com/jp/ja/products/E1/00',
+      'https://www.urban-research.jp/product/urbanresearch/outer/UR55-17K001/',
+      'https://store.united-arrows.co.jp/shop/goods/goods.aspx?goods=1',
+      'https://www.beams.co.jp/item/beams/coat/1/',
+      'https://www.mistore.jp/shopping/product/1.html',
+      'https://store.hpplus.jp/item/1',
+      'https://www.elleshop.jp/products/1',
+      'https://notmdpr.jp/products/1',
+    ]) {
+      expect(productUrl(url), url).not.toBeNull()
+    }
   })
 })
 
@@ -895,6 +1073,14 @@ describe('pickImage', () => {
     expect(pick(modal)).toBe(modal)
     expect(pick(modal, PHOTO)).toBe(PHOTO)
   })
+  it('予備の画像を、よい順に3件まで控える。品番で確かめられるなら、品番の違うものは入れない', () => {
+    const plain = (n: number) => `https://cdn.shop.jp/a/${n}.jpg`
+    const goods = 'https://cdn.shop.jp/goods/1.jpg'
+    expect(pickImages([plain(1), plain(1), goods, plain(2), plain(3)], new URL(PAGE))).toEqual([goods, plain(1), plain(2)])
+    const same = ['https://cdn.shop.jp/a/JI2725_1.jpg', 'https://cdn.shop.jp/a/JI2725_2.jpg']
+    expect(pickImages([goods, ...same], new URL('https://shop.jp/products/JI2725'))).toEqual(same)
+    expect(pickImages(null, new URL(PAGE))).toEqual([])
+  })
 })
 
 describe('readResults', () => {
@@ -927,6 +1113,8 @@ describe('readResults', () => {
     const shop = (url: string) => candidates({ ...RESULT, url })?.[0].shop
     expect(shop('https://item.rakuten.co.jp/shop/abc/')).toBe('楽天市場')
     expect(shop('https://www.uniqlo.com/jp/ja/products/E1/00')).toBe('ユニクロ')
+    expect(shop('https://wear.jp/item/1/')).toBe('WEAR')
+    expect(shop('https://item.fril.jp/abc')).toBe('ラクマ')
     expect(shop('https://notuniqlo.com/products/a')).toBeNull()
   })
   describe('紹介記事', () => {
@@ -934,14 +1122,21 @@ describe('readResults', () => {
       ['【アディダス サンバが売ってない】どこで買える？再販情報と入手方法を徹底解説！', 'https://momo-store.jp/archives/28476'],
       ['【保存版】adidasサンバ売ってない？買える店5選と在庫確認のコツ', 'https://momo-store.jp/archives/45415'],
       ['Adidas Samba 2026: Specs, Fit and All Variants Guide', 'https://thebodyblueprint.com/adidas-samba-guide'],
+      ['グレンチェックコート メンズ秋冬コーデに本命のアウター はコレだ！ | メンズファッションメディア OTOKOMAE / 男前研究所', 'https://otokomaeken.com/mensfashion/137475'],
+      ['Gun Club Check & Glen Check: Trad Sport Coat Patterns', 'https://seoultrad.com/glen-check-gun-club-trad-pattern-essentials'],
+    ]
+    /** 題名は商品ページと変わらないので、URLで除く */
+    const REVIEW = [
+      '【楽天市場】【最大50％OFFクーポン】楽天1位 新カラー追加！グレンチェックチェスターコート レディース(Sunflower （サンフラワー）',
+      'https://review.rakuten.co.jp/review/item/1/265761_10004384/1.1',
     ]
     const titled = (title: string, url = 'https://shop.jp/samba') => candidates({ ...RESULT, title, url })
 
     it('実際に候補に出た記事を除き、知っている店の商品ページは残す', () => {
       const shop = { title: 'アディダス サンバ OG スニーカー', url: 'https://item.rakuten.co.jp/shop/samba-og/' }
-      const results = [...ARTICLES.map(([title, url]) => ({ title, url })), shop]
+      const results = [...[...ARTICLES, REVIEW].map(([title, url]) => ({ title, url })), shop]
       expect(readResults({ results })).toEqual({
-        found: 4, candidates: [{ ...shop, shop: '楽天市場', image_url: null }],
+        found: 7, candidates: [{ ...shop, shop: '楽天市場', image_url: null, image_urls: [] }],
       })
     })
     it('URLで分からなくても、記事らしい題名なら除く。知っている店なら残す', () => {
@@ -950,6 +1145,12 @@ describe('readResults', () => {
         'サンバが売っていない', 'サンバはどこで買える？', 'サンバの再販情報', 'サンバを徹底解説', 'サンバが買える店',
         '在庫確認のコツ', '【保存版】サンバ', 'サンバの色まとめ', 'サンバ サイズガイド | 靴の店', 'Samba Guide',
         'Samba Guide 2026', 'A Guide to Samba', 'Samba Specs', 'サンバとガゼルを徹底比較', 'スニーカーおすすめ１０選',
+        'コートの着方｜メンズメディア', '秋のおすすめコーデ', 'グレンチェックのコーデ集', '秋コーデに取り入れたい柄',
+        'グレンチェックコートの着こなし | 服の話', 'チェックの着こなし術', 'グレンチェックコート特集 | 服の話',
+        'コート厳選5着', '人気のコートを厳選して紹介', '今年の本命コートはこれ', 'コート人気ランキング',
+        'コートランキングTOP10', 'コートランキング10位から発表', 'Trad Style Essentials', 'Glen Check Explained | Trad',
+        'The History of Glen Check', 'グレンチェック柄チェスターコートがイケてる！ - モデルプレス',
+        'このコートがイケてる理由', 'あのコートが話題に！ | 服の話', '冬のコーデ術', 'コートの着回し術5つ',
       ]) {
         expect(titled(title), title).toEqual([])
         expect(titled(title, 'https://zozo.jp/shop/abc/goods/123/'), title).toHaveLength(1)
@@ -959,14 +1160,27 @@ describe('readResults', () => {
       for (const title of [
         'マウンテンガイドジャケット', 'ガイド パンツ', "Men's Guide Jacket", "Guide's Choice Cap",
         '靴下 まとめ買い', '3色から選べるTシャツ', 'サンバ OG おすすめ',
+        '【特集】グレンチェック コート', '【秋の特集】チェスターコート', 'コート | メディアム', 'シャツ | 雑誌メディア掲載',
+        '通勤コーデに最適 コート', 'おすすめコーデセット', '着こなし自在 チェスターコート', '厳選素材のコート',
+        '厳選3枚 Tシャツ 福袋', '今季の本命コート', '本命コート はっ水', '楽天ランキング1位獲得 コート',
+        '人気ランキング入賞 コート', 'ランキング3冠 コート', 'Fear of God Essentials Hoodie', 'adidas Essentials',
+        'Shirt in Mixed Patterns', 'Polo: Shirt with Patterns', 'Coat Sewing Patterns',
+        'イケてるTシャツ', '背中がイケてるTシャツ', 'SNSで話題のコート', '着心地が話題のパンツ', '暖かさが話題！チェスターコート',
+        '着回し抜群 コート', '着回しコーデセット',
       ]) {
         expect(titled(title), title).toHaveLength(1)
+      }
+    })
+    it('知っている店の商品ページは、題名に記事らしい言葉があっても残す', () => {
+      for (const title of ['【特集】グレンチェックコート特集', '人気ランキング 本命コートはこれ', '秋のおすすめコーデ']) {
+        expect(titled(title, 'https://item.rakuten.co.jp/shop/abc-1/'), title).toHaveLength(1)
       }
     })
   })
   it('それぞれのページの画像から、写真を1つ付ける', () => {
     const images = ['https://shop.jp/logo.png', 'http://shop.jp/products/1.jpg', { url: 'https://shop.jp/products/2.jpg' }]
-    expect(candidates({ ...RESULT, images })).toEqual([{ ...FOUND, image_url: 'https://shop.jp/products/2.jpg' }])
+    const photo = 'https://shop.jp/products/2.jpg'
+    expect(candidates({ ...RESULT, images })).toEqual([{ ...FOUND, image_url: photo, image_urls: [photo] }])
   })
   it('画像にページ自身のURLしかなければ、画像なしにする', () => {
     const url = 'https://www.buyma.com/r/-C1001/model:SAMBA/OG?af=713'
@@ -974,7 +1188,7 @@ describe('readResults', () => {
   })
   it('抜粋に価格があっても、候補には含めない', () => {
     expect(RESULT.content).toContain('¥15,400')
-    expect(Object.keys(candidates(RESULT)![0]).sort()).toEqual(['image_url', 'shop', 'title', 'url'])
+    expect(Object.keys(candidates(RESULT)![0]).sort()).toEqual(['image_url', 'image_urls', 'shop', 'title', 'url'])
   })
   it('題名を整え、長すぎれば切り詰める', () => {
     expect(candidates({ ...RESULT, title: ' サンバ\n OG ', content: undefined })).toEqual([FOUND])

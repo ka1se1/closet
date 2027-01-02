@@ -1761,12 +1761,20 @@ it('商品候補: 上限・候補なし・全滅のそれぞれで、理由と�
   await waitForText('合わせて1日20回までです。下のリンクから')
   found = { body: { candidates: [], search_suggestions: ['<b>関連</b>'] } }
   await click('商品候補を探す')
-  await waitForText('候補は見つかりませんでした')
+  await waitForText('写真とよく似た候補は見つかりませんでした。上の「Googleレンズで探す」のほうが')
   expect(document.querySelectorAll('.search-suggestions')).toHaveLength(1)
+
+  // 似ていない候補しかなければ、件数だけで終わらせない
+  found = { body: { candidates: [{ title: '無地', url: 'https://b.jp/1', similarity: 0.4 }] } }
+  await click('候補を探し直す')
+  await waitForText('1件の候補があります')
+  expect(pageText()).toContain('よく似た候補は見つかっていません。下の候補は別の商品かもしれません。上の「Googleレンズで探す」')
+
   found = { body: { candidates: [{ title: '候補', url: 'https://a.jp/1', shop: null }] } }
   await click('候補を探し直す')
   await waitForText('どの候補もページを読み取れませんでした。断られました。')
   expect(pageText()).toContain('写真とは見比べられなかったため')
+  expect(pageText()).not.toContain('よく似た候補は見つかっていません')
   expect(document.querySelector('.candidate-similarity')).toBeNull()
   expect(pageText()).toContain('検索時の情報（名前や写真など）だけを取り込めます')
   expect(document.querySelector('.search-suggestions')).toBeNull() // 前の検索の分は残さない
