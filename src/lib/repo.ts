@@ -21,6 +21,8 @@ import {
 } from './types'
 
 const BUCKET = 'item'
+/** Googleレンズ用の一時ファイルを残しておく期間 */
+const LENS_KEEP_MS = 7 * 86400000
 
 // embedding(1536次元) を毎回取らないよう、列を明示する
 const ITEM_SELECT =
@@ -181,6 +183,19 @@ export function createSupabaseRepo(userId: string): Repo {
     if (error) throw error
     uploaded = { file, itemId, path }
     return path
+  }
+
+  /** Googleレンズ用の一時ファイルのうち、古いものを消す。アイテムの写真があるフォルダは見ない */
+  async function cleanLensPhotos(folder: string, keep: string) {
+    const bucket = supabase.storage.from(BUCKET)
+    // 1回に読むのは100件まで（既定値）。溜まっていても片付くよう、古い順に読む
+    const { data } = await bucket.list(folder, { sortBy: { column: 'created_at', order: 'asc' } })
+    const limit = Date.now() - LENS_KEEP_MS
+    const old = (data ?? [])
+      .filter((f) => f.created_at && Date.parse(f.created_at) <= limit)
+      .map((f) => `${folder}/${f.name}`)
+      .filter((path) => path !== keep) // 端末の時計がずれていても、いま使うファイルは残す
+    if (old.length > 0) await bucket.remove(old)
   }
 
   return {
@@ -511,6 +526,18 @@ export function createSupabaseRepo(userId: string): Repo {
       const res = await fetch(publicUrl, { cache: 'no-store' })
       if (!res.ok) throw new Error('保存済みの画像を取得できませんでした。')
       return new File([await res.arrayBuffer()], 'stored.jpg')
+    },
+
+    async uploadLensPhoto(photo) {
+      const blob = await toUploadJpeg(photo)
+      const folder = `${userId}/lens`
+      const path = `${folder}/${crypto.randomUUID()}.jpg`
+      const bucket = supabase.storage.from(BUCKET)
+      const { error } = await bucket.upload(path, blob, { contentType: 'image/jpeg' })
+      if (error) throw error
+      // 片付けは待たない。失敗しても、次に使うときにまた試す
+      cleanLensPhotos(folder, path).catch(() => {})
+      return bucket.getPublicUrl(path).data.publicUrl
     },
 
     async recognizeItem(photo) {

@@ -990,7 +990,7 @@ it('AI認識: 写真から空いている項目を埋め、商品ページで名
   })
   expect(inputValues()).toEqual(expect.arrayContaining(['AIの名前', 'onepiece', 'リネン', 'AI BRAND']))
   expect(pageText()).toContain('自信低め')
-  expect(pageText()).not.toContain('Googleレンズ') // 未保存の写真には公開URLがない
+  expect(pageText()).toContain('Googleレンズで探す') // 未保存の写真でも使える
   const shop = document.querySelector<HTMLAnchorElement>('.search-links a')!
   expect([shop.target, shop.rel]).toEqual(['_blank', 'noopener noreferrer'])
 
@@ -1023,6 +1023,150 @@ it('デモ: 写真を選ばなくても、見本と分かる形でAI認識を試
   await click('AIで認識')
   await waitForText('実際にAIが認識したものではありません')
   expect(inputValues()).toEqual(expect.arrayContaining(['shoes', 'スエード', 'adidas']))
+  expect(calls).toEqual([])
+})
+
+const LENS_UPLOAD = `/storage/v1/object/item/${USER.id}/lens/`
+const LENS_LIST = '/storage/v1/object/list/item'
+const UPLOADED = { Key: 'x', path: 'x', Id: 'x' }
+const lensUploads = () => calls.filter((c) => c.method === 'POST' && c.path.startsWith(LENS_UPLOAD))
+const lensLink = () =>
+  [...document.querySelectorAll('a')].find((a) => a.textContent === 'Googleレンズで探す')
+/** アップロードしたファイルの公開URLを渡す、レンズのURL */
+const lensUrlOf = ({ path }: Call) =>
+  `https://lens.google.com/uploadbyurl?url=${encodeURIComponent(
+    `https://iieewuqomlyzpuywgais.supabase.co${path.replace('/object/', '/object/public/')}`,
+  )}`
+
+/** 新しいタブの代わり。blocked なら、ポップアップとして止められたことにする */
+function stubTab(blocked = false) {
+  const tab = { opener: window as unknown, close: vi.fn(), location: { replace: vi.fn() } }
+  const openTab = vi.fn(() => (blocked ? null : tab))
+  vi.stubGlobal('open', openTab)
+  return { tab, openTab }
+}
+
+/** 未保存の写真を選んだフォームを開く。storage は Storage への通信の応答 */
+async function openWithPhoto(storage: Handler) {
+  signIn()
+  handler = (call) => (call.path.startsWith('/storage/') ? storage(call) : undefined)
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  expect(pageText()).not.toContain('Googleレンズで探す')
+  await choosePhoto()
+}
+
+it('Googleレンズ: 未保存の写真を一時保存して新しいタブで開く。同じ写真は送り直さない', async () => {
+  const { tab, openTab } = stubTab()
+  await openWithPhoto(({ path }) => ({ body: path === LENS_LIST ? [] : UPLOADED }))
+  expect(pageText()).toContain('URLを知る人は写真を見られます')
+  expect(pageText()).toContain('7日以上たつと')
+  expect(lensUploads()).toHaveLength(0) // 押すまでは送らない
+
+  await click('Googleレンズで探す')
+  await waitFor(() => expect(tab.location.replace).toHaveBeenCalled())
+  expect(openTab.mock.calls).toEqual([['about:blank', '_blank']])
+  expect(tab.opener).toBeNull()
+  expect(lensUploads()).toHaveLength(1)
+  expect(lensUploads()[0].path).toMatch(/\/lens\/[0-9a-f-]{36}\.jpg$/)
+  expect(tab.location.replace.mock.calls).toEqual([[lensUrlOf(lensUploads()[0])]])
+  expect(tab.close).not.toHaveBeenCalled()
+
+  // 2回目からは、作ったURLへのただのリンクになる
+  expect(lensLink()?.href).toBe(lensUrlOf(lensUploads()[0]))
+  await click('Googleレンズで探す')
+  expect(lensUploads()).toHaveLength(1)
+
+  // 写真を変えたら作り直す
+  await choosePhoto()
+  expect(lensLink()).toBeUndefined()
+  await click('Googleレンズで探す')
+  await waitFor(() => expect(tab.location.replace).toHaveBeenCalledTimes(2))
+  expect(lensUploads()).toHaveLength(2)
+  expect(tab.location.replace).toHaveBeenLastCalledWith(lensUrlOf(lensUploads()[1]))
+})
+
+it('Googleレンズ: 準備中は押せない。一時保存に失敗したら、タブを閉じて理由を出す', async () => {
+  const { tab, openTab } = stubTab()
+  await openWithPhoto(() => ({ status: 403, body: { statusCode: '403', error: 'Unauthorized', message: 'denied' } }))
+  const respond = globalThis.fetch
+  let release = () => {}
+  const waiting = new Promise<void>((resolve) => (release = resolve))
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    await waiting
+    return respond(...args)
+  })
+  await click('Googleレンズで探す')
+  const preparing = [...document.querySelectorAll('button')].find(
+    (b) => b.textContent === '写真を準備しています…',
+  )
+  expect(preparing?.disabled).toBe(true)
+  expect(openTab).toHaveBeenCalledTimes(1) // 通信を待たずに開いている
+
+  release()
+  // act の中で待つと、失敗を受けての描き直しが進まないため、外で待つ
+  await vi.waitFor(
+    () => expect(document.querySelector('.lens [role=alert]')?.textContent).toBeTruthy(),
+    { timeout: 2000, interval: 10 },
+  )
+  expect(tab.close).toHaveBeenCalledTimes(1)
+  expect(tab.location.replace).not.toHaveBeenCalled()
+  expect(lensLink()).toBeUndefined()
+  expect(calls.some((c) => c.path === LENS_LIST)).toBe(false)
+})
+
+it('Googleレンズ: 新しいタブを開けなければ、準備ができてからリンクを出す', async () => {
+  stubTab(true)
+  await openWithPhoto(({ path }) => ({ body: path === LENS_LIST ? [] : UPLOADED }))
+  await click('Googleレンズで探す')
+  await waitForText('新しいタブを開けなかったため')
+  expect(lensLink()?.href).toBe(lensUrlOf(lensUploads()[0]))
+})
+
+it('Googleレンズ: 一時ファイルのうち、7日以上前のものだけを片付ける', async () => {
+  const { tab } = stubTab()
+  await openWithPhoto(({ method, path }) => {
+    if (path === LENS_LIST) {
+      return {
+        body: [
+          { name: 'old.jpg', id: '1', created_at: daysAgo(8) },
+          { name: 'new.jpg', id: '2', created_at: daysAgo(6) },
+          // 端末の時計が進んでいると、いま上げたファイルも古く見える
+          { name: lensUploads()[0].path.replace(LENS_UPLOAD, ''), id: '3', created_at: daysAgo(8) },
+          { name: 'folder', id: null, created_at: null },
+        ],
+      }
+    }
+    return { body: method === 'DELETE' ? [{ name: 'x' }] : UPLOADED }
+  })
+  await click('Googleレンズで探す')
+  await waitFor(() => expect(calls.some((c) => c.method === 'DELETE')).toBe(true))
+  // 見るのも消すのも lens フォルダの中だけで、アイテムの写真には触れない
+  const lists = calls.filter((c) => c.path === LENS_LIST)
+  expect(lists.map((c) => (c.body as { prefix: string }).prefix)).toEqual([`${USER.id}/lens`])
+  expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.body)).toEqual([
+    { prefixes: [`${USER.id}/lens/old.jpg`] },
+  ])
+  expect(tab.location.replace).toHaveBeenCalledTimes(1)
+})
+
+it('Googleレンズ: 片付けに失敗しても開ける', async () => {
+  const { tab } = stubTab()
+  await openWithPhoto(({ path }) =>
+    path === LENS_LIST ? { status: 500, body: { message: 'error' } } : { body: UPLOADED },
+  )
+  await click('Googleレンズで探す')
+  await waitFor(() => expect(calls.some((c) => c.path === LENS_LIST)).toBe(true))
+  await waitFor(() => expect(tab.location.replace).toHaveBeenCalledTimes(1))
+  expect(document.querySelector('.lens [role=alert]')).toBeNull()
+})
+
+it('デモ: 写真を選んでも、Googleレンズは出さない', async () => {
+  await open('#/demo/new')
+  await waitForText('アイテムを追加')
+  await choosePhoto()
+  expect(pressed('自分の写真')).toBe('true')
+  expect(pageText()).not.toContain('Googleレンズで探す')
   expect(calls).toEqual([])
 })
 

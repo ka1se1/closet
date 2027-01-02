@@ -20,6 +20,7 @@ import {
   storedSitePath,
   toSaveImages,
   type ItemImages,
+  type Photo,
 } from '../lib/itemImages'
 import { categoryLabel, categoryList, FORMALITY, formalityLabel, SEASONS } from '../lib/labels'
 import {
@@ -161,6 +162,15 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   // AIが入れた名前とブランド。商品ページのほうが確かなので、本人が直していなければ置き換えてよい
   const aiGuess = useRef<{ name?: string; brand?: string }>({})
 
+  const lens = useAction()
+  // Googleレンズ用に一時保存した写真。同じ写真なら、次からはこのURLを使う
+  const [lensPhoto, setLensPhoto] = useState<{
+    photo: Photo
+    url: string
+    /** 新しいタブを開けなかった */
+    blocked: boolean
+  } | null>(null)
+
   /** 画像の候補を変える。メインの画像が変わったら、前の認識結果（保存するタグを含む）は捨てる */
   function changeImages(change: (s: ItemImages) => ItemImages) {
     const before = latest.current.images
@@ -170,6 +180,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     if (!sameMain(before, next)) {
       setRecognized(null)
       recognizing.clear()
+      lens.clear()
     }
     return next
   }
@@ -207,6 +218,23 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       if (name !== now.values.name) aiGuess.current.name = name
       if (next.brand !== now.brandName) aiGuess.current.brand = chooseBrand(next.brand)
       setRecognized((prev) => ({ result, rows, serial: (prev?.serial ?? 0) + 1 }))
+    })
+  }
+
+  /** 未保存の写真を一時保存し、そのURLでGoogleレンズを開く */
+  function searchLens(target: Photo) {
+    // 通信のあとに開くとポップアップとして止められるため、押した直後に空のタブを開いておく
+    const tab = window.open('about:blank', '_blank')
+    if (tab) tab.opener = null
+    return lens.run(async () => {
+      try {
+        const url = await repo.uploadLensPhoto(target.file)
+        setLensPhoto({ photo: target, url, blocked: !tab })
+        tab?.location.replace(buildLensUrl(url))
+      } catch (e) {
+        tab?.close()
+        throw e
+      }
     })
   }
 
@@ -341,12 +369,15 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const mainLabel =
     images.main === 'mine' ? '自分の写真' : images.main === 'site' ? 'サイトの画像' : null
 
-  // Googleレンズには公開URLのある画像だけを渡せる。選んだばかりの写真にはまだURLがない
+  // Googleレンズには公開URLのある画像だけを渡せる。選んだばかりの写真は、押されたら一時保存して
+  // URLを作る。作ったあとは、保存済みの画像と同じリンクになる
+  const unsavedPhoto = images.main === 'mine' && !repo.demo ? photo : null
+  const lensReady = unsavedPhoto && lensPhoto?.photo === unsavedPhoto ? lensPhoto : null
   const publicImage =
     images.main === 'site'
       ? repo.imageUrl({ image_path: storedSitePath(images), image_url: images.siteUrl })
       : photo
-        ? null
+        ? (lensReady?.url ?? null)
         : repo.imageUrl({ image_path: images.storedPhoto, image_url: null })
 
   /** 選ばなかった写真がどうなるかを、保存の前に知らせる */
@@ -462,17 +493,44 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
                 onPickProduct={pickProduct}
               />
             )}
-            {publicImage && (
+            {(publicImage || unsavedPhoto) && (
               <div className="lens">
-                <a
-                  className="button button-outline button-full"
-                  href={buildLensUrl(publicImage)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Googleレンズで探す
-                </a>
-                <p className="hint">メインの画像のURLをGoogleに渡して似た商品を探します。</p>
+                {publicImage ? (
+                  <a
+                    className="button button-outline button-full"
+                    href={buildLensUrl(publicImage)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Googleレンズで探す
+                  </a>
+                ) : (
+                  unsavedPhoto && (
+                    <button
+                      type="button"
+                      className="button button-outline button-full"
+                      disabled={lens.busy}
+                      onClick={() => searchLens(unsavedPhoto)}
+                    >
+                      {lens.busy ? '写真を準備しています…' : 'Googleレンズで探す'}
+                    </button>
+                  )
+                )}
+                <p className="hint">
+                  {unsavedPhoto
+                    ? '押すと、縮小して位置情報などを取り除いた写真を一時保存し、そのURLをGoogleに渡して似た商品を探します。URLを知る人は写真を見られます。一時保存した写真は、7日以上たつと、次にこの機能で写真を一時保存するときに削除されます。'
+                    : 'メインの画像のURLをGoogleに渡して似た商品を探します。URLを知る人は写真を見られます。'}
+                </p>
+                {lensReady?.blocked && (
+                  <p className="notice" role="status">
+                    写真の準備ができました。新しいタブを開けなかったため、もう一度「Googleレンズで探す」を押してください。
+                  </p>
+                )}
+                {lens.error && (
+                  <p className="form-error" role="alert">
+                    {lens.error}
+                  </p>
+                )}
               </div>
             )}
           </div>

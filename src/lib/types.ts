@@ -183,6 +183,8 @@ export interface Repo {
   fetchSiteImage(url: string): Promise<File>
   /** Storage に保存済みの画像を取得する */
   fetchStoredImage(path: string): Promise<File>
+  /** 未保存の写真をGoogleレンズに渡せるよう一時保存し、公開URLを返す。古い一時ファイルも片付ける */
+  uploadLensPhoto(photo: File): Promise<string>
   /** 写真から服の特徴を読み取る。デモでは写真を使わず、見本を返す */
   recognizeItem(photo: File): Promise<RecognitionResult>
   /** 認識結果から商品ページの候補を探す。1日の回数を1回分使う。デモでは見本を返す */

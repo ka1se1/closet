@@ -393,6 +393,7 @@ export function createDemoRepo(): Repo {
     // デモの認識は画像を見ないので、取得もしない
     fetchSiteImage: deny,
     fetchStoredImage: deny,
+    uploadLensPhoto: deny,
     // 渡された写真は見ない。見本であることは画面に出す
     recognizeItem: async () => ({
       name: 'adidas サンバOG グレースエード スニーカー',

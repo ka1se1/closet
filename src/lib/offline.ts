@@ -94,6 +94,7 @@ export function offlineRepo({ demo, load, imageUrl }: Repo): Repo {
     importUrl: stop,
     fetchSiteImage: stop,
     fetchStoredImage: stop,
+    uploadLensPhoto: stop,
     recognizeItem: stop,
     findProducts: stop,
     loadSharing: stop,
