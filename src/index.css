@@ -668,6 +668,12 @@ h3 {
   color: var(--sub);
   font-size: 12px;
 }
+.url-direct summary {
+  padding: 12px 0;
+  color: var(--sub);
+  font-size: 12px;
+  cursor: pointer;
+}
 .field input:not([type='checkbox']),
 .field select {
   width: 100%;

@@ -1257,6 +1257,11 @@ it('フォーム: 特徴の入力欄と必須の表示がなく、保存時にAI
   await waitForText('保存時にAIが写真から読み取って入れます')
   const labels = [...document.querySelectorAll('.field-label')].map((e) => e.textContent)
   expect(labels).toEqual(['ブランド・モデル名のヒント（任意）', '商品ページURL', '画像URL', '名前', 'カテゴリ', '色', '季節', 'ブランド', 'サイズ'])
+  // 「探す」操作のあとに、見つけたURLを貼る欄を置く。画像URLは折りたたんでおく
+  const order = [...document.querySelectorAll('.recognize, #page-url, details')]
+  expect(order.map((e) => e.id || e.className)).toEqual(['recognize', 'page-url', 'url-direct'])
+  expect(document.querySelector('details')!.open).toBe(false)
+  expect(document.querySelector('details .field-label')?.textContent).toBe('画像URL')
   expect(pageText()).not.toContain('必須')
   expect(pageText()).toContain('空欄は保存時にAIが埋めます')
 })

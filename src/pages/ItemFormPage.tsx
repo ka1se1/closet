@@ -489,8 +489,10 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
             写真をまとめて登録
           </EditLink>
         )}
-        {/* 情報の入口をまとめた節。Googleレンズ → 商品ページURLの読み取り → AIの商品候補、の順に
-            並べ、結果を下の各項目へ流し込む。保存中は、送った内容とずれないよう触れなくする */}
+        {/* 情報の入口をまとめた節。写真 → ヒント → Googleレンズ → AIの商品候補とその結果 →
+            見つけた商品ページURLの読み取り、の順に並べ、結果を下の各項目へ流し込む。
+            画像URLを直接入れることは少ないので、折りたたんでおく。
+            保存中は、送った内容とずれないよう触れなくする */}
         <section inert={saving !== null}>
           <h2>写真と商品ページ</h2>
           <div className="image-picker">
@@ -566,7 +568,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
                   </button>
                 )
               )}
-              <p>同じ商品を見つけたら、そのページのURLを下の「商品ページURL」に貼って読み取ります。</p>
+              <p>同じ商品を見つけたら、そのページのURLを、AIの候補検索の下にある「商品ページURL」に貼って読み取ります。</p>
               <p className="hint">
                 {unsavedPhoto
                   ? '押すと、縮小して位置情報などを取り除いた写真を一時保存し、そのURLをGoogleに渡して似た商品を探します。URLを知る人は写真を見られます。一時保存した写真は、7日以上たつと、次にこの機能で写真を一時保存するときに削除されます。'
@@ -587,58 +589,6 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
           {repo.demo && mainLabel && (
             <p className="hint">ログインすると、ここから写真をGoogleレンズに渡して商品を探せます。</p>
           )}
-
-          <div className="field">
-            <label className="field-label" htmlFor="page-url">
-              商品ページURL
-            </label>
-            <div className={repo.demo ? undefined : 'inline-input'}>
-              <input
-                id="page-url"
-                type="url"
-                inputMode="url"
-                placeholder="https://"
-                {...bind('original_url')}
-              />
-              {!repo.demo && (
-                <button
-                  type="button"
-                  className="button button-outline"
-                  disabled={importing.busy || !values.original_url.trim()}
-                  onClick={importPage}
-                >
-                  {importing.busy ? '…' : '読み取る'}
-                </button>
-              )}
-            </div>
-            <p className="hint">
-              {repo.demo
-                ? 'URLからの自動入力は、ログインすると使えます。デモでは下の欄に手で入力してください。'
-                : '「読み取る」を押すと、名前・ブランド・画像を自動で入れます。読み取れないサイトもあります。'}
-            </p>
-            {importing.error && (
-              <p className="form-error" role="alert">
-                {importing.error}
-              </p>
-            )}
-            {imported && (
-              <p className="notice" role="status">
-                {imported}
-              </p>
-            )}
-          </div>
-          <Field label="画像URL" hint="「サイトの画像」に使うURLです。読み取ると自動で入ります。">
-            <input
-              type="url"
-              inputMode="url"
-              placeholder="https://"
-              value={images.siteUrl}
-              onChange={(e) => {
-                const url = e.target.value
-                changeImages((s) => setSiteUrl(s, url))
-              }}
-            />
-          </Field>
 
           <div className="recognize">
             {!recognized && (
@@ -675,6 +625,61 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
               />
             )}
           </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="page-url">
+              商品ページURL
+            </label>
+            <div className={repo.demo ? undefined : 'inline-input'}>
+              <input
+                id="page-url"
+                type="url"
+                inputMode="url"
+                placeholder="https://"
+                {...bind('original_url')}
+              />
+              {!repo.demo && (
+                <button
+                  type="button"
+                  className="button button-outline"
+                  disabled={importing.busy || !values.original_url.trim()}
+                  onClick={importPage}
+                >
+                  {importing.busy ? '…' : '読み取る'}
+                </button>
+              )}
+            </div>
+            <p className="hint">
+              {repo.demo
+                ? 'ログインすると、Googleレンズや候補で見つけた商品ページのURLから自動で入力できます。デモでは下の「基本情報」に手で入力してください。'
+                : 'Googleレンズや候補で見つけた商品ページのURLを貼って「読み取る」を押すと、名前・ブランド・画像が入ります。読み取れないサイトもあります。'}
+            </p>
+            {importing.error && (
+              <p className="form-error" role="alert">
+                {importing.error}
+              </p>
+            )}
+            {imported && (
+              <p className="notice" role="status">
+                {imported}
+              </p>
+            )}
+          </div>
+          <details className="url-direct">
+            <summary>画像URLを直接入れる</summary>
+            <Field label="画像URL" hint="「サイトの画像」に使うURLです。読み取ると自動で入ります。">
+              <input
+                type="url"
+                inputMode="url"
+                placeholder="https://"
+                value={images.siteUrl}
+                onChange={(e) => {
+                  const url = e.target.value
+                  changeImages((s) => setSiteUrl(s, url))
+                }}
+              />
+            </Field>
+          </details>
         </section>
 
         <section inert={saving !== null}>
