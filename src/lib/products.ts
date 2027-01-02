@@ -32,9 +32,9 @@ export function toProductQuery(r: RecognitionResult) {
   }
 }
 
-/** 名前も検索語もなければ、探しようがない */
-export const canFindProducts = (r: RecognitionResult) =>
-  r.name !== null || r.search_keywords.length > 0
+/** 名前も検索語もヒントもなければ、探しようがない */
+export const canFindProducts = (r: RecognitionResult, hint = '') =>
+  r.name !== null || r.search_keywords.length > 0 || hint !== ''
 
 /** 応答の形を確かめる。想定外なら null */
 export function parseProducts(body: unknown): FoundProducts | null {

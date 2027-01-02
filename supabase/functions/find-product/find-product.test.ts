@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULTS as RECOGNIZE_DEFAULTS } from '../recognize-item/handler.ts'
-import { MAX as RECOGNIZE_MAX } from '../recognize-item/result.ts'
+import { cleanHint as cleanHintInApp, MAX_HINT } from '../../../src/lib/hint.ts'
+import { cleanHint as cleanHintInRecognize, MAX as RECOGNIZE_MAX } from '../recognize-item/result.ts'
 import { DEFAULTS, handle, LIMITS, parseLimit, type Config, type Deps } from './handler.ts'
 import { arrange, MAX_BASE64, readScores, RERANK, shortlist, thumbnailUrl } from './rerank.ts'
 import {
   buildSearchTexts,
+  cleanHint,
   MAX,
   mergeResults,
   parseQuery,
@@ -251,6 +253,22 @@ describe('handle', () => {
       expect(sent.redirect).toBe('manual')
       expect(new Headers(sent.headers).has('authorization')).toBe(false)
       expect(new Headers(sent.headers).has('x-goog-api-key')).toBe(false)
+    })
+    it('ヒントを検索語の先頭と、見比べの指示に使う。なければ指示に足さない', async () => {
+      const run = async (hint?: string) => {
+        const s = setup({ search, image, ai: () => scores(0.3, 0.5, 0.95) })
+        expect(await s.call({ ...body, hint })).toMatchObject({ status: 200 })
+        const { parts } = JSON.parse(String(s.ai.mock.calls[0][0].body)).contents[0]
+        return { first: queryOf(s.search.mock.calls[0][0]), prompt: parts.at(-1).text as string }
+      }
+      const hinted = await run('adidas\n"Gazelle"')
+      expect(hinted.first).toBe('adidas Gazelle 通販')
+      expect(hinted.prompt).toContain('\nヒント: "adidas Gazelle"\n')
+      expect(hinted.prompt).toContain('写真を優先し、ヒントを使いません')
+      const plain = await run()
+      expect(plain.first).toBe(ONE_TEXT)
+      expect(plain.prompt).not.toContain('ヒント')
+      expect(hinted.prompt.startsWith(plain.prompt)).toBe(true)
     })
     it('すべて似ていなければ、上位を残す', async () => {
       const four = () => answer(page('a'), page('b'), page('c'), page('d'))
@@ -561,6 +579,19 @@ describe('parseQuery', () => {
       expect(parseQuery({ query: { ...QUERY, ...over } })).toBeNull()
     }
   })
+  it('ヒントは断らずに整え、ヒントだけでも探せる', () => {
+    expect(parseQuery({ query: QUERY, hint: ' adidas\n"サンバ" ' })).toEqual({ ...QUERY, hint: 'adidas サンバ' })
+    expect(parseQuery({ query: QUERY, hint: 'あ'.repeat(999) })?.hint).toBe('あ'.repeat(MAX.hint))
+    for (const hint of [null, '', ' \n', 1, ['a']]) expect(parseQuery({ query: QUERY, hint })).toEqual(QUERY)
+    expect(parseQuery({ query: {}, hint: 'adidas' })?.hint).toBe('adidas')
+    expect(parseQuery({ query: {}, hint: ' ' })).toBeNull()
+  })
+  it('ヒントの整え方は、画面とAI認識と同じ', () => {
+    expect([MAX.hint, RECOGNIZE_MAX.hint]).toEqual([MAX_HINT, MAX_HINT])
+    for (const s of [' a\n\n"b" {c}', "Levi's 501", '👟'.repeat(99), '<x>​`y`\\[z]']) {
+      expect([cleanHint(s), cleanHintInRecognize(s)]).toEqual([cleanHintInApp(s), cleanHintInApp(s)])
+    }
+  })
   it('検索語の件数と長さの上限は、AI認識が返すものと同じ', () => {
     expect([MAX.keywords, MAX.keyword, MAX.name]).toEqual([
       RECOGNIZE_MAX.keywords, RECOGNIZE_MAX.keyword, RECOGNIZE_MAX.name,
@@ -600,6 +631,21 @@ describe('buildSearchTexts', () => {
       expect(buildSearchTexts({ ...plain, ...over })).toHaveLength(1)
     }
   })
+  it('ヒントがあれば、ヒントだけ、ヒント+色+カテゴリ、認識結果の順にする', () => {
+    expect(buildSearchTexts({ ...QUERY, hint: 'adidas Gazelle' })).toEqual([
+      'adidas Gazelle 通販',
+      'adidas Gazelle グレー シューズ 通販',
+      ONE_TEXT,
+    ])
+    // ブランド名だけでは広すぎるので、色とカテゴリを足す
+    expect(buildSearchTexts({ ...QUERY, hint: 'Adidas' }).slice(0, 2)).toEqual([
+      'Adidas グレー シューズ 通販', ONE_TEXT,
+    ])
+    // ほかに手がかりがなければ、ヒントだけで探す
+    const none = { ...ONE, name: null, brand: null, colors: [], tags: [], search_keywords: [] }
+    expect(buildSearchTexts({ ...none, hint: 'サンバOG' })).toEqual(['サンバOG 通販'])
+    expect(buildSearchTexts({ ...none, hint: '通販' })).toEqual(['通販'])
+  })
   it('使う語が同じ検索は、1件にまとめる', () => {
     expect(
       buildSearchTexts({ ...ONE, name: null, search_keywords: ['samba og', 'OG Ａｄｉｄａｓ Samba'] }),
@@ -636,6 +682,11 @@ describe('mergeResults', () => {
     expect(titles([list.map((title, i) => found(String(i), { title }))], query)).toEqual([
       'adidas サンバ OG JI2725', 'アディダス ji2725', 'ＡＤＩＤＡＳ スニーカー', 'サンバ', 'yoghurt',
     ])
+  })
+  it('題名にヒントの語があるものを前にする', () => {
+    const list = [[found('x', { title: 'adidas サンバ' }), found('y', { title: 'adidas ガゼル' })]]
+    expect(titles(list)).toEqual(['adidas サンバ', 'adidas ガゼル'])
+    expect(titles(list, { hint: 'adidas ガゼル' })).toEqual(['adidas ガゼル', 'adidas サンバ'])
   })
   it('検索語に記号があっても壊れない', () => {
     expect(titles([[found('x'), found('c', { title: 'a+b (c) [d]' })]], { search_keywords: ['a+b (c) [d] \\ /'] })).toEqual([

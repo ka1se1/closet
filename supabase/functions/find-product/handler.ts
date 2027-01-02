@@ -292,7 +292,7 @@ async function findProducts(
   if (results.length === 0 && first.status === 'rejected') throw first.reason
 
   const merged = mergeResults(results.map((r) => r.candidates), query)
-  const ranked = image && (await rerank(image, merged, deps, deadline))
+  const ranked = image && (await rerank(image, merged, deps, deadline, query.hint))
   const candidates = (ranked ?? merged.map((f) => ({ ...f, similarity: null }))).slice(0, MAX.candidates)
   // 候補が出ないときに、検索で見つからないのか、商品ページでないと見て捨てたのかを見分ける。
   // kept は重複を除いた数、compared は返す候補のうち写真と見比べた数

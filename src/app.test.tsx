@@ -96,8 +96,10 @@ async function click(label: string) {
 }
 
 async function fill(label: string, value: string) {
-  const el = [...document.querySelectorAll('label')]
-    .find((l) => l.querySelector('.field-label')?.textContent?.startsWith(label))
+  const labels = [...document.querySelectorAll('label')]
+  const textOf = (l: Element) => l.querySelector('.field-label')?.textContent
+  // 「ブランド」と「ブランド・モデル名のヒント」を取り違えないよう、同じ名前のものを優先する
+  const el = (labels.find((l) => textOf(l) === label) ?? labels.find((l) => textOf(l)?.startsWith(label)))
     ?.querySelector<HTMLInputElement | HTMLSelectElement>('input,select')
   if (!el) throw new Error(`「${label}」の入力欄が見つかりません`)
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!
@@ -1254,7 +1256,7 @@ it('フォーム: 特徴の入力欄と必須の表示がなく、保存時にAI
   await open('#/demo/new')
   await waitForText('保存時にAIが写真から読み取って入れます')
   const labels = [...document.querySelectorAll('.field-label')].map((e) => e.textContent)
-  expect(labels).toEqual(['商品ページURL', '画像URL', '名前', 'カテゴリ', '色', '季節', 'ブランド', 'サイズ'])
+  expect(labels).toEqual(['ブランド・モデル名のヒント（任意）', '商品ページURL', '画像URL', '名前', 'カテゴリ', '色', '季節', 'ブランド', 'サイズ'])
   expect(pageText()).not.toContain('必須')
   expect(pageText()).toContain('空欄は保存時にAIが埋めます')
 })
@@ -1775,6 +1777,116 @@ it('商品候補: 上限・候補なし・全滅のそれぞれで、理由と�
   await waitForText('検索時の情報で取り込みました')
   expect(pageText()).toContain('画像は見つかりませんでした')
   expect(inputValues()).toEqual(expect.arrayContaining(['候補', 'https://a.jp/1']))
+})
+
+const HINT = 'ブランド・モデル名のヒント'
+const findCalls = () => calls.filter((c) => c.path === FIND)
+
+it('ヒント: 保存時の認識に整えて渡し、ヒントの文字は服に保存しない', async () => {
+  signIn()
+  handler = saveHandler(() => ({ body: { recognition: { ...READ, brand: 'adidas' } } }))
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  const field = [...document.querySelectorAll('label')].find((l) => l.textContent?.startsWith(HINT))!
+  expect(field.querySelector('input')!.placeholder).toBe('例: adidas サンバOG')
+  for (const text of ['Gemini API', 'Tavily', '保存しません']) expect(field.textContent).toContain(text)
+  await choosePhoto()
+  await fill(HINT, '  adidas　"サンバOG" ')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(recognizeCalls().map((c) => c.body)).toEqual([
+    { image: { mime_type: 'image/jpeg', data: btoa('jpeg') }, quality: 'normal', hint: 'adidas サンバOG' },
+  ])
+  // ブランドは、認識結果を通して入る
+  expect(calls.find((c) => c.path === '/rest/v1/brands' && c.method === 'POST')?.body).toMatchObject({
+    name: 'adidas',
+  })
+  expect(JSON.stringify(savedItem())).not.toContain('サンバOG')
+})
+
+it('ヒント: 候補の検索に渡し、読み取ったあとで変えたら、探し直すときに新しいものを使う', async () => {
+  signIn()
+  handler = ({ path }) => {
+    if (path === RECOGNIZE) return { body: { recognition: RECOGNIZED } }
+    if (path === FIND) return { body: { candidates: [{ title: '候補', url: 'https://a.jp/1' }] } }
+    return undefined
+  }
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await choosePhoto()
+  await fill(HINT, 'adidas')
+  await click('AIで商品候補を探す')
+  await waitForText('1件の候補があります')
+  expect(recognizeCalls().at(-1)!.body).toMatchObject({ quality: 'high', hint: 'adidas' })
+  expect(findCalls().at(-1)!.body).toMatchObject({ hint: 'adidas' })
+  expect(pageText()).not.toContain('読み取ったあとに変えたヒント')
+
+  await fill(HINT, 'adidas サンバOG')
+  expect(pageText()).toContain('読み取ったあとに変えたヒントは、商品候補を探すときだけ使います')
+  await click('候補を探し直す')
+  await waitFor(() => expect(findCalls()).toHaveLength(2))
+  expect(findCalls()[1].body).toMatchObject({ hint: 'adidas サンバOG' })
+  await fill(HINT, '')
+  await click('候補を探し直す')
+  await waitFor(() => expect(findCalls()).toHaveLength(3))
+  expect(findCalls()[2].body).not.toHaveProperty('hint')
+  expect(recognizeCalls()).toHaveLength(1)
+})
+
+it('ヒント: 写真から手がかりを読み取れなくても、入れれば探せる。入力の途中では始めない', async () => {
+  signIn()
+  handler = ({ path }) => {
+    if (path === RECOGNIZE) return { body: { recognition: { category: 'shoes' } } }
+    if (path === FIND) return { body: { candidates: [] } }
+    return undefined
+  }
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await choosePhoto()
+  await click('AIで商品候補を探す')
+  await waitForText('検索の手がかりを読み取れなかった')
+  expect(findButton('商品候補を探す')!.disabled).toBe(true)
+  await fill(HINT, 'adidas')
+  expect(findCalls()).toEqual([])
+  await click('商品候補を探す')
+  await waitForText('候補は見つかりませんでした')
+  expect(findCalls().map((c) => (c.body as { hint: string }).hint)).toEqual(['adidas'])
+})
+
+it('ヒント: 入力しただけなら、離れるときに確認しない。デモでは送信しない', async () => {
+  const confirm = stubConfirm(false)
+  await open('#/demo/new')
+  await waitForText('アイテムを追加')
+  await fill(HINT, 'adidas サンバOG')
+  expect(inputValues()).toContain('adidas サンバOG')
+  expect(warnsOnUnload()).toBe(false)
+  await click('AIで商品候補を探す')
+  await waitForText('2件の候補があります')
+  expect(calls).toEqual([])
+
+  await goTo('#/demo/log')
+  await goTo('#/demo/new')
+  await fill(HINT, 'adidas')
+  await click('記録')
+  await waitFor(() => expect(window.location.hash).toBe('#/demo/log'))
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('読み直し: 登録済みのブランドをヒントとして渡し、なければ何も足さない', async () => {
+  await openStored({ brands: { name: 'ACME' } }, () => ({ body: { recognition: READ } }))
+  expect(document.querySelector('.reread')?.textContent).toContain('登録済みのブランド名も、ヒントとして')
+  await click('AIで読み直す')
+  await waitForText('特徴を更新しました')
+  expect(recognizeCalls()[0].body).toMatchObject({ hint: 'ACME' })
+  await act(async () => root.unmount())
+
+  document.body.innerHTML = ''
+  calls = []
+  await openStored({ brands: null }, () => ({ body: { recognition: { ...READ, brand: null } } }))
+  expect(document.querySelector('.reread')?.textContent).not.toContain('登録済みのブランド名も')
+  await click('AIで読み直す')
+  await waitForText('特徴を更新しました')
+  expect(recognizeCalls()[0].body).not.toHaveProperty('hint')
 })
 
 it('デモ: 見本の候補を選ぶと、通信せずにサイトの画像が入る', async () => {

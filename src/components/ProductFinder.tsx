@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { errorMessage } from '../lib/errors'
 import {
+  canFindProducts,
   describeCandidate,
   LOW_SIMILARITY,
   suggestionDocument,
@@ -26,12 +27,15 @@ type Row = {
 export function ProductFinder({
   result,
   photo,
+  hint,
   autoStart,
   onPick,
 }: {
   result: RecognitionResult
   /** 認識に使った写真。候補の画像と見比べて、似ている順に並べるために送る */
   photo: File
+  /** ブランド・モデル名のヒント。なければ空文字。認識のあとで変えても、次に探すときに使う */
+  hint: string
   /** 表示したらすぐに探す。「AIで商品候補を探す」から続けて進むとき */
   autoStart: boolean
   /** pageRead が false なら、ページを読み取れず、検索時の情報だけを渡している */
@@ -80,7 +84,7 @@ export function ProductFinder({
   function find() {
     picking.clear()
     return finding.run(async () => {
-      const found = await repo.findProducts(result, photo)
+      const found = await repo.findProducts(result, photo, { hint })
       if (!alive.current) return
       setPicked(null)
       setSuggestions(found.suggestions)
@@ -96,12 +100,15 @@ export function ProductFinder({
     })
   }
 
-  // 1日の回数を使うので、描き直しがあっても1回しか始めない
+  const searchable = canFindProducts(result, hint)
+
+  // 1日の回数を使うので、描き直しがあっても1回しか始めない。手がかりがなくて始めなかったときも、
+  // あとからヒントを入力している途中で始まらないよう、表示した時点だけで決める
   const started = useRef(false)
   useEffect(() => {
-    if (!autoStart || started.current) return
+    if (started.current) return
     started.current = true
-    void find()
+    if (autoStart && searchable) void find()
   })
 
   /** ページを読み取れない候補も、検索時の情報で取り込む。自動の読み取りを断る店があるため */
@@ -121,10 +128,15 @@ export function ProductFinder({
 
   return (
     <div className="finder">
+      {!searchable && !rows && (
+        <p className="notice">
+          写真から検索の手がかりを読み取れなかったため、商品候補は探していません。上のヒントにブランドやモデル名を入れると探せます。
+        </p>
+      )}
       <button
         type="button"
         className="button button-full button-outline"
-        disabled={finding.busy || picking.busy}
+        disabled={!searchable || finding.busy || picking.busy}
         onClick={find}
       >
         {finding.busy ? '商品候補を探しています…' : rows ? '候補を探し直す' : '商品候補を探す'}
@@ -132,7 +144,7 @@ export function ProductFinder({
       <p className="hint">
         {repo.demo
           ? 'デモでは検索せず、見本の候補を出します。'
-          : '押すたびに、認識と共通の1日の回数を1回分使います。認識結果の文字を検索サービスのTavilyに送って商品ページを探し（写真は送りません）、見つかった候補と縮小した写真をGoogleのGemini APIで見比べます。'}
+          : '押すたびに、認識と共通の1日の回数を1回分使います。認識結果の文字とヒントを検索サービスのTavilyに送って商品ページを探し（写真は送りません）、見つかった候補と、縮小した写真・ヒントをGoogleのGemini APIで見比べます。'}
       </p>
       {finding.error && (
         <p className="form-error" role="alert">

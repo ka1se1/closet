@@ -1,6 +1,7 @@
 import { changedFields, sameValue } from './changes'
 import { errorCode } from './errors'
 import { safeHttpUrl } from './format'
+import { cleanHint } from './hint'
 import { toUploadJpeg } from './image'
 import { importErrorMessage, parseImported, siteImageErrorMessage } from './importUrl'
 import { imageFileName, isSiteFile, type ImageSource } from './itemImages'
@@ -545,9 +546,10 @@ export function createSupabaseRepo(userId: string): Repo {
       return bucket.getPublicUrl(path).data.publicUrl
     },
 
-    async recognizeItem(photo, { quality } = {}) {
+    async recognizeItem(photo, { quality, hint = '' } = {}) {
       const { data, error } = await supabase.functions.invoke('recognize-item', {
-        body: { image: await toImageBody(photo), quality },
+        // ヒントがなければ、項目ごと送らない
+        body: { image: await toImageBody(photo), quality, hint: cleanHint(hint) || undefined },
       })
       if (error) throw await toRecognitionError(error)
       const result = parseRecognition(data)
@@ -555,11 +557,11 @@ export function createSupabaseRepo(userId: string): Repo {
       return result
     },
 
-    async findProducts(result, photo) {
+    async findProducts(result, photo, { hint = '' } = {}) {
       // 写真は並べ替えに使うだけなので、用意できなければ文字だけで探す
       const image = await toImageBody(photo).catch(() => undefined)
       const { data, error } = await supabase.functions.invoke('find-product', {
-        body: { query: toProductQuery(result), image },
+        body: { query: toProductQuery(result), image, hint: cleanHint(hint) || undefined },
       })
       if (error) throw new Error(await productsErrorMessage(error))
       const found = parseProducts(data)

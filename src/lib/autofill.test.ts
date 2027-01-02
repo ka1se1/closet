@@ -32,6 +32,16 @@ it('AIを使うか: 画像が同じ編集では、基本の項目が空か、読
   expect(needs({ name: null, image_path: null })).toBe(false)
 })
 
+it('AIを使うか: 画像が同じ編集でも、ブランドが空でヒントがあれば使う', () => {
+  const withHint = (change: Partial<ClosetItem>) => {
+    const item = { ...ITEM, ...change }
+    return needsRecognition(item, initialImages(item), toFillTarget(item), 'adidas')
+  }
+  expect(withHint({})).toBe(true)
+  expect(withHint({ brand_name: 'ACME' })).toBe(false)
+  expect(withHint({ image_path: null })).toBe(false)
+})
+
 it('読み取れずに保存した服は、カテゴリも未入力として扱い、空のまま保存すると other に戻る', () => {
   const failed = toFillTarget({ ...ITEM, name: null, category: 'other' })
   expect(failed.category).toBe('')

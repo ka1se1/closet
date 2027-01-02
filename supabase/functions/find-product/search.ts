@@ -7,6 +7,8 @@ export const MAX = {
   colors: 5,
   tags: 8,
   keywords: 6,
+  /** 画面（src/lib/hint.ts）と recognize-item の上限と同じにする */
+  hint: 60,
   title: 120,
   url: 2000,
   /** 検索の回数。増やすと、その分だけ Tavily のクレジットを使う */
@@ -26,6 +28,8 @@ export type ProductQuery = {
   colors: string[]
   tags: string[]
   search_keywords: string[]
+  /** 利用者が入れた、ブランドやモデル名のヒント。なければ項目ごとない */
+  hint?: string
 }
 
 /** 検索で見つかった、商品ページらしいもの */
@@ -47,11 +51,23 @@ const record = (v: unknown): Record<string, unknown> =>
 // ------------------------------------------------------------- 入力の検査
 
 /**
+ * 利用者が入れたヒントを整える。recognize-item の cleanHint と同じ処理。
+ * 文字列でなければ、ヒントなし（空文字）として扱う
+ */
+export function cleanHint(v: unknown): string {
+  if (typeof v !== 'string') return ''
+  const s = v.replace(/[\p{Cc}\p{Cf}\s"`\\<>{}[\]]+/gu, ' ').trim()
+  return [...s].slice(0, MAX.hint).join('').trim()
+}
+
+/**
  * 検索の手がかりを取り出す。切り詰めずに、長すぎるもの・多すぎるもの・改行を含むものは
- * 全体を断る（null）。認識結果にはありえない形で、別の指示を混ぜ込もうとしたものとみなす
+ * 全体を断る（null）。認識結果にはありえない形で、別の指示を混ぜ込もうとしたものとみなす。
+ * ヒントは手入力なので、断らずに整えて使う
  */
 export function parseQuery(body: unknown): ProductQuery | null {
   const q = record(record(body).query)
+  const hint = cleanHint(record(body).hint)
   let valid = true
   const text = (v: unknown, max: number): string | null => {
     if (v === null || v === undefined) return null
@@ -78,8 +94,9 @@ export function parseQuery(body: unknown): ProductQuery | null {
     colors: texts(q.colors, MAX.short, MAX.colors),
     tags: texts(q.tags, MAX.short, MAX.tags),
     search_keywords: texts(q.search_keywords, MAX.keyword, MAX.keywords),
+    ...(hint && { hint }),
   }
-  return valid && (query.name || query.search_keywords.length > 0) ? query : null
+  return valid && (query.name || query.search_keywords.length > 0 || hint) ? query : null
 }
 
 /** 大文字・小文字と全角・半角の違いをなくす */
@@ -108,19 +125,30 @@ function uniqueWords(parts: (string | null | undefined)[]): Map<string, string> 
 
 /**
  * 検索語を、的を絞ったものから順に最大3件作る。1つの言い回しでは見つからない商品を拾うため、
- * 切り口を変える。使う語が同じものは1件にまとめ、手がかりが乏しければ件数を減らす
+ * 切り口を変える。使う語が同じものは1件にまとめ、手がかりが乏しければ件数を減らす。
+ * ヒントがあれば、ヒントだけ、ヒント+色+カテゴリ、の順に先に使う。ヒントが間違っていても
+ * 見つかるよう、残りは認識結果だけで作る
  */
 export function buildSearchTexts(query: ProductQuery): string[] {
-  const { brand, name, category, colors, tags, search_keywords: keywords } = query
+  const { brand, name, category, colors, tags, search_keywords: keywords, hint } = query
+  const label = CATEGORY_LABEL.get(category ?? '')
+  const texts: Map<string, string>[] = []
+  if (hint) {
+    const detailed = uniqueWords([hint, colors[0], label, SHOPPING])
+    // ブランド名だけのヒントは、それだけで探すと広すぎるので、色とカテゴリを足したものだけにする
+    const brandWords = uniqueWords([brand])
+    const onlyBrand = [...uniqueWords([hint]).keys()].every((w) => brandWords.has(w))
+    texts.push(...(onlyBrand ? [detailed] : [uniqueWords([hint, SHOPPING]), detailed]))
+  }
+
   // 素材や柄まで足すと絞りすぎるので、色だけを、検索語がないときに補う
-  const texts = [uniqueWords([brand, name, keywords[0] ?? colors[0], SHOPPING])]
+  texts.push(uniqueWords([brand, name, keywords[0] ?? colors[0], SHOPPING]))
 
   // 1件目とは違う書き方のページに当てるため、残りの検索語から日本語を含まないものを優先する
   const rest = keywords.slice(1)
   texts.push(uniqueWords([rest.find((k) => !/[\p{sc=Hira}\p{sc=Kana}\p{sc=Han}]/u.test(k)) ?? rest[0]]))
 
   // 色とカテゴリだけでは広すぎるので、ブランドか、形の特徴があるときだけ使う
-  const label = CATEGORY_LABEL.get(category ?? '')
   const feature = brand ?? tags[0]
   if (label && feature && colors[0]) {
     texts.push(uniqueWords([brand, colors[0], brand ? null : feature, label, SHOPPING]))
@@ -130,6 +158,8 @@ export function buildSearchTexts(query: ProductQuery): string[] {
   for (const words of texts) {
     // 語の順と「通販」の有無だけの違いは、同じ検索とみなす
     const key = [...words.keys()].filter((w) => w !== SHOPPING).sort().join(' ')
+    // ヒントのほかに手がかりがないと、認識結果で作る分は「通販」だけになるので使わない
+    if (!key && out.size > 0) continue
     if (words.size > 0 && !out.has(key)) out.set(key, [...words.values()].join(' '))
   }
   return [...out.values()].slice(0, MAX.queries)
@@ -346,18 +376,22 @@ const isCode = (word: string) =>
 function textScore(title: string, query: ProductQuery): number {
   const text = fold(title)
   const brand = query.brand && fold(query.brand)
-  const words = [...uniqueWords([query.name, ...query.search_keywords]).keys()].filter(
-    (w) => w !== SHOPPING && w !== brand,
-  )
-  const codes = words.filter(isCode)
-  const others = words.filter((w) => !isCode(w))
-  const matched = others.filter((w) => includesWord(text, w)).length
+  const wordsOf = (parts: (string | null | undefined)[]) =>
+    [...uniqueWords(parts).keys()].filter((w) => w !== SHOPPING && w !== brand)
+  const codes = wordsOf([query.hint, query.name, ...query.search_keywords]).filter(isCode)
+  /** 型番を除いた語のうち、題名にあるものの割合 */
+  const ratio = (parts: (string | null | undefined)[]) => {
+    const words = wordsOf(parts).filter((w) => !isCode(w))
+    return words.length > 0 ? words.filter((w) => includesWord(text, w)).length / words.length : 0
+  }
   return (
     (brand && includesWord(text, brand) ? 3 : 0) +
     // 型番が同じなら、ほぼ同じ商品。ハイフンの有無は店によって違う
     (codes.some((c) => includesWord(withoutHyphen(text), withoutHyphen(c))) ? 4 : 0) +
     // 検索語の数によって有利不利が出ないよう、割合にする
-    (others.length > 0 ? (matched / others.length) * 3 : 0)
+    ratio([query.name, ...query.search_keywords]) * 3 +
+    // ヒントは本人が知っている名前なので、認識結果と同じ重みで別に足す
+    ratio([query.hint]) * 3
   )
 }
 

@@ -1,4 +1,3 @@
-import { canFindProducts } from '../lib/products'
 import { buildSearchLinks, type FillRow, type RecognitionResult } from '../lib/recognize'
 import type { ImportedProduct } from '../lib/types'
 import { ProductFinder } from './ProductFinder'
@@ -7,6 +6,7 @@ import { ProductFinder } from './ProductFinder'
 export function RecognitionSummary({
   result,
   photo,
+  hint,
   rows,
   demo,
   autoFind,
@@ -15,6 +15,8 @@ export function RecognitionSummary({
   result: RecognitionResult
   /** 認識に使った写真 */
   photo: File
+  /** いま入力されている、ブランド・モデル名のヒント。なければ空文字 */
+  hint: string
   rows: FillRow[]
   demo: boolean
   /** 続けて商品候補を探す */
@@ -53,16 +55,13 @@ export function RecognitionSummary({
         </p>
       )}
       <h3>商品ページを探す</h3>
-      {canFindProducts(result) ? (
-        <ProductFinder
-          result={result}
-          photo={photo}
-          autoStart={autoFind}
-          onPick={onPickProduct}
-        />
-      ) : (
-        <p className="notice">写真から検索の手がかりを読み取れなかったため、商品候補は探していません。</p>
-      )}
+      <ProductFinder
+        result={result}
+        photo={photo}
+        hint={hint}
+        autoStart={autoFind}
+        onPick={onPickProduct}
+      />
       {searches.length > 0 && (
         <>
           <p>候補に正しい商品がなければ、検索語から自分で探せます。</p>

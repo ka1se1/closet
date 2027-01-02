@@ -50,17 +50,20 @@ export function toItemFields(
 
 /**
  * 保存するときに、メインの画像をAIで読み取るか。新規と、メインの画像を変えた編集では読み取る。
- * 画像が同じ編集では、1日の回数と待ち時間を節約するため、次のどちらかのときだけにする。
+ * 画像が同じ編集では、1日の回数と待ち時間を節約するため、次のどれかのときだけにする。
  * - 名前・カテゴリ・色・季節のどれかが空（ブランドは、読めない服が多いので見ない）
  * - 特徴に空きがあり、タグもない（タグがあれば読み取り済みで、もう一度読んでも空きは埋まりにくい）
+ * - ブランドが空で、本人がヒントを入れた（ヒントからブランドが分かりうる）
  */
 export function needsRecognition(
   item: ClosetItem | null,
   images: ItemImages,
   t: FillTarget,
+  hint = '',
 ): boolean {
   if (images.main === null) return false
   if (!item || !sameMain(initialImages(item), images)) return true
+  if (hint && !t.brand.trim()) return true
   if (!t.name.trim() || !t.category || t.colors.length === 0 || t.season.length === 0) return true
   const complete = t.material && t.pattern && t.formality && (t.temp_min || t.temp_max)
   return !complete && item.tags.length === 0

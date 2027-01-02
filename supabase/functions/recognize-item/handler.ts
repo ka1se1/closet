@@ -1,7 +1,7 @@
 // 要求の検査・回数の確認・Gemini の呼び出し・応答の組み立て。Deno 固有の処理（環境変数など）は
 // index.ts から受け取るので、vitest で通しの動作を確かめられる。
 
-import { normalize, PROMPT, RESPONSE_SCHEMA, type Recognition } from './result.ts'
+import { buildPrompt, cleanHint, normalize, RESPONSE_SCHEMA, type Recognition } from './result.ts'
 
 export type Config = {
   supabaseUrl: string
@@ -205,6 +205,7 @@ type Attempt = { body: GeminiResponse | null } | { error: RecognizeError; retrya
 /** Gemini を1回呼ぶ。label は、何回目かをログに残すためのもの */
 async function callGemini(
   image: Image,
+  prompt: string,
   model: string,
   label: string,
   signal: AbortSignal,
@@ -218,7 +219,7 @@ async function callGemini(
         method: 'POST',
         headers: { 'x-goog-api-key': config.geminiKey, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ inlineData: image }, { text: PROMPT }] }],
+          contents: [{ role: 'user', parts: [{ inlineData: image }, { text: prompt }] }],
           generationConfig: {
             responseMimeType: 'application/json',
             responseSchema: RESPONSE_SCHEMA,
@@ -257,6 +258,7 @@ async function callGemini(
 /** 一時的な失敗なら、代わりのモデルで、それでもだめなら少し待ってもう一度やり直す */
 async function generate(
   image: Image,
+  prompt: string,
   quality: Quality,
   deps: Deps,
   timeoutMs: number,
@@ -280,12 +282,12 @@ async function generate(
   const deadline = Date.now() + timeoutMs
   const attemptSignal = () => AbortSignal.timeout(Math.min(LIMITS.attemptTimeoutMs, deadline - Date.now()))
   const total = retries.length + 1
-  let result = await callGemini(image, model, `1/${total}`, attemptSignal(), deps)
+  let result = await callGemini(image, prompt, model, `1/${total}`, attemptSignal(), deps)
   for (const [i, next] of retries.entries()) {
     if (!('error' in result) || !result.retryable) break
     if (deadline - Date.now() - next.delayMs < LIMITS.minRetryMs) break
     if (next.delayMs) await sleep(next.delayMs)
-    result = await callGemini(image, next.model, `${i + 2}/${total}`, attemptSignal(), deps)
+    result = await callGemini(image, prompt, next.model, `${i + 2}/${total}`, attemptSignal(), deps)
   }
   if ('error' in result) throw result.error
   return result.body
@@ -293,11 +295,12 @@ async function generate(
 
 async function recognize(
   image: Image,
+  hint: string,
   quality: Quality,
   deps: Deps,
   timeoutMs: number,
 ): Promise<Recognition> {
-  const body = await generate(image, quality, deps, timeoutMs)
+  const body = await generate(image, buildPrompt(hint), quality, deps, timeoutMs)
   const parts = body?.candidates?.[0]?.content?.parts
   const text = (Array.isArray(parts) ? parts : [])
     .map((p) => (typeof p?.text === 'string' && p.thought !== true ? p.text : ''))
@@ -354,14 +357,16 @@ export async function handle(req: Request, deps: Deps, timeoutMs = LIMITS.timeou
         503,
       )
     }
-    // 本文を読み込む前に、明らかに大きすぎるものを断る（1000 は JSON の枠の分）
+    // 本文を読み込む前に、明らかに大きすぎるものを断る（1000 は JSON の枠とヒントの分）
     if (Number(req.headers.get('content-length')) > MAX_BASE64 + 1000) {
       throw new RecognizeError('image_too_large', '写真が大きすぎます。小さい写真を選んでください。', 400)
     }
     const body: unknown = await req.json().catch(() => null)
     const image = parseImage(body)
     await claimUsage(auth, deps)
-    const recognition = await recognize(image, parseQuality(body), deps, timeoutMs)
+    // ヒントがおかしくても、写真が正しければ認識はできるので、断らずに整えて使う
+    const hint = cleanHint((body as { hint?: unknown }).hint)
+    const recognition = await recognize(image, hint, parseQuality(body), deps, timeoutMs)
     return Response.json({ recognition }, { headers })
   } catch (e) {
     if (e instanceof RecognizeError) return fail(e)

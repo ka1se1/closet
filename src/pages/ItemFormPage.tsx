@@ -8,6 +8,7 @@ import { hasChanges, sameValue } from '../lib/changes'
 import { COMMON_COLORS, parseColors, resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
 import { safeHttpUrl } from '../lib/format'
+import { cleanHint, MAX_HINT } from '../lib/hint'
 import {
   chooseMain,
   initialImages,
@@ -85,6 +86,9 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const [brand, setBrand] = useState(item?.brand_name ?? '')
   const [newBrand, setNewBrand] = useState('')
   const [images, setImages] = useState(() => initialImages(item))
+  // ブランド・モデル名のヒント。AIと検索に渡すだけで、保存しない
+  const [hintInput, setHintInput] = useState('')
+  const hint = cleanHint(hintInput)
   const [saving, setSaving] = useState<'reading' | 'saving' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -128,6 +132,8 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const [recognized, setRecognized] = useState<{
     result: RecognitionResult
     photo: File
+    /** 読み取りに使ったヒント */
+    hint: string
     rows: FillRow[]
     /** 続けて商品候補を探す */
     autoFind: boolean
@@ -175,9 +181,9 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     }
     const file = await loadMainImage(repo, images)
     check() // 使わない画像を送って、1日の回数を減らさない
-    const result = await repo.recognizeItem(file, { quality })
+    const result = await repo.recognizeItem(file, { quality, hint })
     check()
-    return { result, photo: file }
+    return { result, photo: file, hint }
   }
 
   /**
@@ -335,7 +341,8 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     applyProduct(product, url, pageRead)
   }
 
-  // AIの認識や商品ページから入った内容も、保存するまでは未保存として扱う
+  // AIの認識や商品ページから入った内容も、保存するまでは未保存として扱う。
+  // ヒントは保存しないものなので、それだけを入力していても確認しない
   const releaseGuard = useUnsavedGuard(
     hasChanges(initialValues(item), values) ||
       !sameValue(item?.colors, colors) ||
@@ -380,14 +387,15 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const willRead =
     !repo.demo &&
     !recognized &&
-    needsRecognition(item, images, { ...values, colors, season, brand: brandName })
+    needsRecognition(item, images, { ...values, colors, season, brand: brandName }, hint)
 
   /** 保存を押したときに写真がどう使われるかを、ボタンのそばで知らせる */
   const saveHint = () => {
     if (repo.demo) return 'デモでは、写真の送信も保存もしません。'
     if (images.main === null) return '画像がないため、AIは使いません。空欄のままでも保存できます。'
     if (recognized) {
-      return '読み取り済みの結果を使って保存します。写真をもう一度AIに送ることはありません。'
+      const changed = hint !== recognized.hint
+      return `読み取り済みの結果を使って保存します。写真をもう一度AIに送ることはありません。${changed ? '読み取ったあとに変えたヒントは、商品候補を探すときだけ使います。' : ''}`
     }
     if (!willRead) {
       return '読み取り済みか、項目がそろっている服なので、この保存ではAIを使いません。読み直すには、詳細の「AIで読み直す」を使ってください。'
@@ -513,6 +521,28 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
             </p>
           </div>
 
+          <Field
+            label="ブランド・モデル名のヒント（任意）"
+            hint={
+              repo.demo
+                ? 'ログインすると、AIの認識と商品候補の検索の手がかりに使います。デモでは送信せず、見本の結果も変わりません。'
+                : 'AIの認識と商品候補の検索の手がかりにします。写真と一緒にGoogleのGemini APIへ、検索語として検索サービスのTavilyへ送ります。写真と合わなければ、写真を優先します。ヒント自体は保存しません。'
+            }
+          >
+            <input
+              type="text"
+              placeholder="例: adidas サンバOG"
+              maxLength={MAX_HINT}
+              autoComplete="off"
+              value={hintInput}
+              onChange={(e) => setHintInput(e.target.value)}
+              onKeyDown={(e) => {
+                // 探すつもりのEnterで、保存してしまわないようにする
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.preventDefault()
+              }}
+            />
+          </Field>
+
           {(publicImage || unsavedPhoto) && (
             <div className="lens">
               {publicImage ? (
@@ -637,6 +667,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
               <RecognitionSummary
                 result={recognized.result}
                 photo={recognized.photo}
+                hint={hint}
                 rows={recognized.rows}
                 demo={repo.demo}
                 autoFind={recognized.autoFind}

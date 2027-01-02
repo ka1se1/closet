@@ -60,7 +60,10 @@ export function ItemPage({ item }: { item: ClosetItem }) {
   function reread() {
     return rereading.run(async () => {
       const images = initialImages(item)
-      const result = await repo.recognizeItem(await loadMainImage(repo, images))
+      // 登録済みのブランドを、素材などを見分けるヒントにする。写真と合わなければ使われない
+      const result = await repo.recognizeItem(await loadMainImage(repo, images), {
+        hint: item.brand_name ?? '',
+      })
       const now = latest.current
       // 離れた先で編集しているかもしれないので、あとから書き換えない
       if (!now) {
@@ -177,7 +180,7 @@ export function ItemPage({ item }: { item: ClosetItem }) {
                 素材・柄・フォーマル度・気温の目安・タグを、写真から読み取った新しい内容に替えます。名前・カテゴリ・色・季節・ブランドは、空のときだけ入れます。
                 {repo.demo
                   ? 'デモでは、写真の送信も保存もしません。'
-                  : `押すと、${AI_DISCLOSURE}1日の回数（${AI_DAILY_LIMIT}回）を1回分使います。`}
+                  : `押すと、${AI_DISCLOSURE}${item.brand_name ? '登録済みのブランド名も、ヒントとして一緒に送ります。' : ''}1日の回数（${AI_DAILY_LIMIT}回）を1回分使います。`}
               </p>
               {rereading.error && (
                 <p className="form-error" role="alert">
