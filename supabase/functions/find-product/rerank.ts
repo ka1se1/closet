@@ -13,8 +13,13 @@ export const RERANK = {
   thumbnailsTimeoutMs: 8000,
   maxThumbnailBytes: 1024 * 1024,
   maxRedirects: 3,
-  /** Gemini 1回にかけてよい時間 */
+  /**
+   * Gemini 1回にかけてよい時間。画像を12件まで送るので、短くすると、混んでいないときまで時間切れになる。
+   * 12秒なら、全体の45秒のうち、検索と画像の取得を除いた残りで、時間切れが続いても2〜3回は試せる
+   */
   attemptTimeoutMs: 12_000,
+  /** 同じモデルをもう一度試す前の待ち。2回目からは、混雑が引くのを少し長く待つ */
+  retryDelaysMs: [1000, 2000, 4000],
   /** 残り時間がこれより短ければ、Gemini を呼ばない */
   minAttemptMs: 4000,
   /**
@@ -258,6 +263,11 @@ export function readScores(body: unknown, count: number): Map<number, Score> | n
   return out.size > 0 ? out : null
 }
 
+/** 時間をおくか、モデルを代えれば通りうる失敗。recognize-item と同じ */
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504])
+
+type Attempt = { scores: Map<number, Score> } | { retryable: boolean }
+
 /** Gemini を1回呼ぶ。失敗の理由はログに番号だけ残し、本文は残さない */
 async function callGemini(
   photo: Image,
@@ -267,7 +277,7 @@ async function callGemini(
   label: string,
   timeoutMs: number,
   { fetch, config }: Deps,
-): Promise<Map<number, Score> | null> {
+): Promise<Attempt> {
   const log = `model=${model} attempt=${label} images=${thumbnails.length}`
   try {
     const res = await fetch(
@@ -300,16 +310,40 @@ async function callGemini(
     if (!res.ok) {
       await res.body?.cancel().catch(() => {})
       console.error('find-product: rerank HTTP', res.status, log)
-      return null
+      return { retryable: RETRYABLE_STATUS.has(res.status) }
     }
     const scores = readScores(await res.json().catch(() => null), thumbnails.length)
-    if (scores) console.log('find-product: rerank HTTP', res.status, log)
-    else console.error('find-product: rerank unreadable', log)
-    return scores
+    if (scores) {
+      console.log('find-product: rerank HTTP', res.status, log)
+      return { scores }
+    }
+    // 答えは毎回少し変わるので、形の崩れた答えも、もう一度試せば直ることがある
+    console.error('find-product: rerank unreadable', log)
+    return { retryable: true }
   } catch (e) {
+    // 時間切れも、混雑で返事がないだけのことがあるので、やり直す
     console.error('find-product: rerank', e instanceof Error ? e.name : 'unknown', log)
-    return null
+    return { retryable: true }
   }
+}
+
+/**
+ * 試すモデルと、その前の待ちを、順に最大4件並べる。細かい違いを見分けたいので、強いモデルを先にする。
+ * 混雑は同じモデルで続きやすいが、別のモデルなら混み具合も別なので、2回目は待たずに代える（recognize-item の
+ * generate と同じ考え方）。それでもだめなら、少し待って両方をもう一度試す。2回で打ち切っていたころは、
+ * 時間切れと503が続いただけで、時間が余っているのに見比べをあきらめていた
+ */
+function planAttempts({ rerankModel, model }: Deps['config']): { model: string; delayMs: number }[] {
+  const [strong, normal] = [...new Set([rerankModel, model].map((m) => m.replace(/^models\//, '')))].filter(Boolean)
+  const [first, second, third] = RERANK.retryDelaysMs
+  if (!strong) return []
+  if (!normal) return [0, first, second, third].map((delayMs) => ({ model: strong, delayMs }))
+  return [
+    { model: strong, delayMs: 0 },
+    { model: normal, delayMs: 0 },
+    { model: normal, delayMs: first },
+    { model: strong, delayMs: second },
+  ]
 }
 
 /** 見比べる候補を選ぶ。画像のあるものを優先し、並びは元の順のままにする */
@@ -322,7 +356,9 @@ export function shortlist(found: Found[]): Found[] {
 
 /**
  * 元の写真に似ている順に並べる。違うものは外し、すべて違えば、見比べた候補は1件も残さない。
- * 見比べられなかった候補は、違うと分かったわけではないので、外さずに後ろへ置く
+ * 見比べられなかった候補は、違うと分かったわけではないので、外さずに後ろへ置く。
+ * found は mergeResults を通ったものに限る。題名に関連のない候補はそこで落ちているので、
+ * 見比べていない候補を残しても、無関係の商品は並ばない
  */
 export function arrange(found: Found[], scores: Map<Found, Score>): Candidate[] {
   const scored = found
@@ -345,7 +381,7 @@ export async function rerank(
   deadline: number,
   hint?: string,
 ): Promise<Candidate[] | null> {
-  const { config } = deps
+  const { config, sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = deps
   const found = shortlist(all)
   if (!config.geminiKey || !found.some((f) => f.image_url)) return null
   if (deadline - Date.now() < RERANK.minTotalMs) {
@@ -362,31 +398,36 @@ export async function rerank(
     return null
   }
 
-  // 細かい違いを見分けたいので、強いモデルを先に試す
-  const models = [...new Set([config.rerankModel, config.model].map((m) => m.replace(/^models\//, '')))].filter(Boolean)
-  for (const [i, model] of models.entries()) {
-    const remaining = deadline - Date.now()
-    if (remaining < RERANK.minAttemptMs) break
-    const scores = await callGemini(
+  const attempts = planAttempts(config)
+  /** 設定の間違い（400・403・404 など）で断られたモデル。もう一度試しても同じなので、飛ばす */
+  const refused = new Set<string>()
+  for (const [i, { model, delayMs }] of attempts.entries()) {
+    if (refused.has(model)) continue
+    // 待ったあとに試す時間が残らないなら、待たずにあきらめる
+    if (deadline - Date.now() - delayMs < RERANK.minAttemptMs) break
+    if (delayMs) await sleep(delayMs)
+    const result = await callGemini(
       photo,
       usable.map((u) => u.image),
       buildPrompt(hint),
       model,
-      `${i + 1}/${models.length}`,
-      Math.min(RERANK.attemptTimeoutMs, remaining),
+      `${i + 1}/${attempts.length}`,
+      // 待ちが予定より延びても、負の時間を渡さない
+      Math.max(0, Math.min(RERANK.attemptTimeoutMs, deadline - Date.now())),
       deps,
     )
-    if (scores) {
+    if ('scores' in result) {
       return arrange(
         found,
         new Map(
           usable.flatMap(({ f }, n) => {
-            const s = scores.get(n + 1)
+            const s = result.scores.get(n + 1)
             return s ? [[f, s] as const] : []
           }),
         ),
       )
     }
+    if (!result.retryable) refused.add(model)
   }
   return null
 }

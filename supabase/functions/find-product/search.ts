@@ -17,6 +17,8 @@ export const MAX = {
   compared: 12,
   /** 候補1件につき控えておく画像。先頭を取得できないときに、次を試す */
   images: 3,
+  /** 知らない店の同じホスト名から残す候補。1つの怪しいサイトに、候補の枠を占められないようにする */
+  perHost: 2,
   candidates: 5,
 }
 
@@ -223,8 +225,8 @@ const NOT_COLOR = /青山|(?:グリーン|ブラック|ブルー) ?レーベル|
 
 /** 服の種類を表す語の終わりと、英語での書き方。素材の名前でもある語（デニムなど）は入れない */
 const GARMENTS: [ja: string, en: RegExp][] = [
-  ['コート', /\bcoats?\b/], ['ジャケット', /\bjackets?\b/], ['ブルゾン', /\bblousons?\b/],
-  ['パーカー', /\b(?:hoodies?|parkas?)\b/], ['スウェット', /\bsweatshirts?\b/], ['シャツ', /\bshirts?\b/],
+  ['コート', /\b(?:over|rain|pea|trench)?coats?\b/], ['ジャケット', /\bjackets?\b/], ['ブルゾン', /\bblousons?\b/],
+  ['パーカー', /\b(?:hoodies?|parkas?)\b/], ['スウェット', /\bsweatshirts?\b/], ['シャツ', /\b(?:over|t)?shirts?\b/],
   ['ブラウス', /\bblouses?\b/], ['カットソー', /\bcut ?(?:&|and) ?sewn?\b/], ['ニット', /\bknits?\b/],
   ['セーター', /\bsweaters?\b/], ['カーディガン', /\bcardigans?\b/], ['ベスト', /\bvests?\b/],
   ['パンツ', /\b(?:pants|trousers)\b/], ['スラックス', /\bslacks\b/], ['ジーンズ', /\bjeans\b/],
@@ -385,8 +387,16 @@ export const buildSearchTexts = (query: ProductQuery): string[] =>
 
 // ------------------------------------------------------------- URLの選別
 
-/** 商品ページを置いていないサイト。サブドメインも含む */
+/**
+ * 服と関係のない商品（ドリル・本・バットなど）のページに、ほかの店の商品名や写真を詰め込んだサイト。
+ * 実際に候補5件のうち3件を占めた。ドメインは次々に変わるので、主な対策は題名の関連（relatedTo）と
+ * 1つのホストの件数の上限（MAX.perHost）で、これは補助。題名まで転載されると、関連だけでは防げないため
+ */
+const SPAM_HOSTS = ['ailitigationlogic.com']
+
+/** 商品ページを置いていないサイトと、怪しいサイト。サブドメインも含む */
 const EXCLUDED_HOSTS = [
+  ...SPAM_HOSTS,
   'google.com', 'google.co.jp', 'youtube.com', 'youtu.be', 'instagram.com', 'facebook.com',
   'twitter.com', 'x.com', 'threads.net', 'threads.com', 'tiktok.com', 'pinterest.com',
   'pinterest.jp', 'line.me', 'reddit.com', 'note.com', 'ameblo.jp', 'hatenablog.com', 'exblog.jp',
@@ -700,7 +710,204 @@ function isStuffed(title: string): boolean {
   )
 }
 
-/** 検索ごとの候補を1つにまとめ、手がかりに合いそうな順に並べる。同じページは1件にする */
+// ------------------------------------------------------------- 関連のない候補を落とす
+
+/**
+ * 服の種類や柄と同じ文字を含むが、別のものを指す言い回し。関連語を探す前に、題名から消す。
+ * 「チタンコート」のドリル、「テニスコート」の本、「ダストジャケット（dust jacket）付き」の洋書などを、
+ * コートやジャケットとみなさないため
+ */
+const NOT_CLOTHES = new RegExp(
+  [
+    'ユニット', 'ダウンロード', '(?:サンド|エア)バッグ', 'ブック ?ジャケット', 'コート[剤紙材]',
+    '(?:テニス|バスケット|クレー|ハード|チタン|ガラス|ダイヤ(?:モンド)?|フッ素|テフロン|シリコン|セラミック|ポリマー) ?コート',
+    'チェック ?(?:リスト|ポイント|バルブ|シート|テスト|ブック)',
+    String.raw`\b(?:dust|book) jackets?\b`, String.raw`\b(?:titanium|diamond|powder|clear) coats?\b`,
+    String.raw`\bprince of wales\b(?! (?:check|plaid))`, String.raw`\bcheck (?:price|out|list|valve)s?\b`,
+  ].join('|'),
+  'g',
+)
+
+/**
+ * 服の種類の語。「ベストセラー」「スーツケース」「コートハンガー」のように、片仮名が続いて別の語になるものは
+ * 合ったとみなさない。ただし「コートメンズ」のように、区切らずに書く題名は多いので、よく続く語は許す
+ */
+const GARMENT_TITLES = GARMENTS.map(([ja, en]) => ({
+  ja,
+  en,
+  written: new RegExp(
+    String.raw`${ja}(?:(?![\p{sc=Kana}ー])|(?=メンズ|レディース|ユニセックス|ロング|ショート|セット|ウール|グレー|ブラック))`,
+    'u',
+  ),
+}))
+/** 服でないもの（最高の「ベスト」、瓶の「キャップ」など）にも使う語。同じ種類を探しているときだけ手がかりにする */
+const AMBIGUOUS_GARMENTS = new Set(['ベスト', 'キャップ', 'ハット', 'バッグ'])
+
+/**
+ * 商品を見分けられない日本語。どの商品の題名にもありうるので、これだけが同じでも関連があるとはみなさない。
+ * NOT_SHAPE（丈・雰囲気・着る人・季節）も含む
+ */
+const GENERIC_JA = new RegExp(
+  [
+    NOT_SHAPE.source,
+    '通販|公式|正規品|新品|中古|古着|美品|人気|定番|新作|おすすめ|おしゃれ|プレゼント|ギフト|ブランド|ファッション|アイテム|セール|送料無料',
+    'アウター|トップス|ボトムス|小物|洋服|服|無地|柄物|総柄|プリント|ロゴ|刺繍',
+    'サイズ|オーバー|ビッグ|大きい|小さい|ゆったり|ロング|ショート|ミドル|ミディアム|ハーフ|スリム|ワイド|ストレート|レギュラー|テーラード|シングル|ダブル|フラット|ミニ|リブ',
+    '軽量|撥水|防水|防寒|防風|保温|暖か|厚手|薄手|裏地|裏起毛|アウトドア|スポーツ|ワーク|ゴルフ|キッズ',
+    'ウール|コットン|綿|麻|リネン|カシミ[ヤア]|レザー|本革|合皮|スエード|ナイロン|ポリエステル|ブレンド|混|素材|生地',
+  ].join('|'),
+)
+/** 商品を見分けられない英語。「heavy」「long」などは、工具や本の題名にもふつうに入る */
+const GENERIC_EN = new RegExp(
+  `^(?:${[
+    "the|an?|and|or|of|for|with|in|on|to|by|from|(?:wo)?m[ae]n'?s?|ladies|unisex|kids|boys?|girls?",
+    'new|used|sale|shop|store|online|buy|size|fit|style|fashion|clothing|wear|outerwear|premium|original|made|japan|japanese',
+    'casual|formal|classic|vintage|retro|modern|simple|basic|plain|solid|print(?:ed)?|logo|pattern(?:ed)?',
+    'heavy|light|dark|warm|soft|long|short|mid|middle|mini|big|large|small|slim|wide|loose|oversized?|regular|relaxed|straight',
+    'single|double|breasted|button(?:ed)?|collar|pocket|sleeves?|neck|lined|high|low|tops?|bottoms?|cut',
+    'wool|cotton|linen|leather|suede|nylon|polyester|cashmere|blend|fabric',
+    'winter|summer|spring|autumn|fall|outdoor|sports?|work|golf',
+  ].join('|')})$`,
+)
+/** 年・季節と寸法。数字が入っていても型番ではない（2026ss、100cm など） */
+const NOT_CODE = /^(?:(?:19|20)\d{2}(?:-\d{2,4})?-?(?:ss|aw|fw|s)?|\d+(?:cm|mm|ml|oz|g))$/
+
+/** 合うところを、すべて空白にする */
+const erase = (text: string, re: RegExp) => text.split(re).join(' ')
+
+/**
+ * ブランド名やヒントを、ひと続きの言葉として探す形。店による空白・ハイフン・記号の違い（BEAMS HEART と
+ * BEAMSHEART、Levi's と Levis）は無視する。1語ずつには分けない。「heart」だけなら、本の題名にもあるため
+ */
+function phraseOf(text: string | null | undefined): RegExp | null {
+  const words = fold(text ?? '').match(/[\p{L}\p{N}]+/gu) ?? []
+  if (words.join('').length < 2) return null
+  // 文字と数字だけなので、正規表現の記号は混ざらない
+  const body = words.join(String.raw`[^\p{L}\p{N}]{0,3}`)
+  return new RegExp(`${/^[a-z\d]/.test(body) ? '(?<![a-z\\d])' : ''}${body}${/[a-z\d]$/.test(body) ? '(?![a-z\\d])' : ''}`, 'u')
+}
+
+type Names = {
+  /** 型番 */
+  codes: string[]
+  /** 日本語の特徴的な語（サンバ、チェスターなど） */
+  japanese: RegExp[]
+  /** 型番ではない、英数字の特徴的な語（samba、og など） */
+  latin: string[]
+}
+
+/** 文から、柄・色・服の種類・ブランド・どの商品にも使う語を除き、商品に固有らしい語だけを取り出す */
+function namesIn(text: string | null | undefined, brand: RegExp | null): Names {
+  const names: Names = { codes: [], japanese: [], latin: [] }
+  let rest = fold(text ?? '')
+  if (brand) rest = erase(rest, brand)
+  // 「glen plaid」を「glen」と「plaid」に分けないよう、柄は語に分ける前に除く
+  for (const p of PATTERNS) rest = erase(rest, p.match)
+
+  // 「サンバOG」は「サンバ」と「og」に分ける。「サンバ OG」や「サンバ」だけの題名とも合うようにするため
+  for (const run of rest.match(/[\x21-\x7e]+|[^\s\x21-\x7e]+/g) ?? []) {
+    if (/^[\x21-\x7e]/.test(run)) {
+      const word = run.replace(/^[^a-z\d]+|[^a-z\d]+$/g, '')
+      if (isCode(word)) {
+        if (!NOT_CODE.test(word)) names.codes.push(word)
+        continue
+      }
+      for (const w of /\d/.test(word) ? [word] : word.split(/[-/]/)) {
+        const known = GENERIC_EN.test(w) || NOT_CODE.test(w) || COLORS.some((re) => re.test(w)) || GARMENTS.some(([, en]) => en.test(w))
+        if (w.length >= 2 && !known) names.latin.push(w)
+      }
+      continue
+    }
+    let bare = run
+    for (const re of [...GARMENTS.map(([ja]) => new RegExp(ja)), ...COLORS, GENERIC_JA]) bare = erase(bare, re)
+    for (const part of bare.split(/[^\p{L}\p{N}]+/u)) {
+      const word = part.replace(/^[のいなにをでとが柄]+|[のなにをでとが柄]+$/g, '')
+      // 短い語は、ほかの語の一部に当たりやすい。漢字は2文字でも意味が決まる（財布、革靴）。平仮名だけの語は使わない
+      if (!/[\p{sc=Han}\p{sc=Kana}]/u.test(word) || [...word].length < (/\p{sc=Han}/u.test(word) ? 2 : 3)) continue
+      // 「チェスターコート」から取った「チェスター」を、「マンチェスター」の本に当てない。
+      // もとから1つの語なら、「アディダスサンバ」のように続けて書いた題名とも合わせる
+      const partial = word !== run && /^\p{sc=Kana}/u.test(word)
+      names.japanese.push(new RegExp(`${partial ? '(?<![\\p{sc=Kana}ー])' : ''}${word}`, 'u'))
+    }
+  }
+  return names
+}
+
+/**
+ * 題名が、探している商品と関係がありそうかを見分ける関数を作る。Tavily はページの本文にも当たるので、
+ * キーワードを詰め込んだ無関係のページ（ドリル・本・バットなど）が、画像や検索に出た回数の点だけで上位に
+ * 来ることがある。見比べに失敗すると、それがそのまま画面に出るので、手がかりが1つもない題名は先に落とす。
+ *
+ * 順位付けとは違って、疑わしいだけなら残す。柄・服の種類・ブランド・ヒント・型番・固有の語の、どれか1つで通す。
+ * 色・素材・カテゴリの総称（アウターなど）だけでは通さない。服でない商品にもふつうにあるため
+ */
+function relatedTo(query: ProductQuery, { pattern, tag, noun }: Clues): (title: string) => boolean {
+  const brand = phraseOf(query.brand)
+  const hint = namesIn(query.hint, brand)
+  const name = namesIn(query.name, brand)
+  const others = [tag, ...query.search_keywords].map((text) => namesIn(text, brand))
+  const all = [hint, name, ...others]
+
+  const codes = all.flatMap((n) => n.codes)
+  const japanese = all.flatMap((n) => n.japanese)
+  // ヒントが「グレー」や「通販」だけなら、手がかりにしない
+  const hinted = [hint.codes, hint.japanese, hint.latin].some((words) => words.length > 0)
+  const phrases = [brand, hinted ? phraseOf(query.hint) : null].filter((re) => re !== null)
+  /**
+   * 英語は、1語だけで決めると「heart」のような、ほかの商品にもある語で通ってしまう。1語で決めるのは、
+   * 名前とヒントのうち、モデル名と分かるもの（ブランドを除いた残りか、ほかに語がないもの）だけにする
+   */
+  const models = [hint, name].flatMap(({ latin }) =>
+    brand || new Set(latin).size === 1
+      ? latin.filter((w) => (/\d/.test(w) ? w.length >= 3 : w.length >= 4))
+      : [],
+  )
+  /** それ以外の英語は、違う2語がそろったときだけ手がかりにする */
+  const latin = [...new Set(all.flatMap((n) => n.latin))]
+  const wanted = new Set([tag, noun].flatMap((w) => (w && garmentOf(fold(w))?.[0]) || []))
+
+  // 手がかりを1つも作れなければ、何も落とさない。区別できないのに落とすと、必ず0件になるため
+  if (!pattern && wanted.size === 0 && latin.length < 2 && [codes, japanese, phrases, models].every((c) => c.length === 0)) {
+    return () => true
+  }
+  // 種類の分かっている服を探しているときだけ、紛らわしい種類の語を除く。違う種類の服まで通すのは、
+  // コートを「ジャケット」と書く店もあるため。違う商品なら、順位付けと見比べで下がる
+  const garments = GARMENT_TITLES.filter(
+    ({ ja }) => wanted.size === 0 || wanted.has(ja) || !AMBIGUOUS_GARMENTS.has(ja),
+  )
+  return (title) => {
+    const full = fold(title)
+    const text = full.replace(NOT_CLOTHES, ' ')
+    return (
+      (pattern !== null && patternScore(text, pattern) > 0) ||
+      garments.some(({ written, en }) => written.test(text) || en.test(text)) ||
+      phrases.some((re) => re.test(full)) ||
+      codes.some((c) => includesWord(withoutHyphen(full), withoutHyphen(c))) ||
+      japanese.some((re) => re.test(text)) ||
+      models.some((w) => includesWord(text, w)) ||
+      latin.filter((w) => includesWord(text, w)).length >= 2
+    )
+  }
+}
+
+/** 知らない店の候補を、同じホスト名につき、前から MAX.perHost 件までにする。知っている店は制限しない */
+function limitPerHost(found: Found[]): Found[] {
+  const counts = new Map<string, number>()
+  return found.filter(({ shop, url }) => {
+    if (shop) return true
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '')
+    const count = (counts.get(host) ?? 0) + 1
+    counts.set(host, count)
+    return count <= MAX.perHost
+  })
+}
+
+/**
+ * 検索ごとの候補を1つにまとめ、手がかりに合いそうな順に並べる。同じページは1件にする。
+ * 関連のない題名と、1つの知らない店に偏った分は、ここで落とす。写真と見比べられなかった候補は
+ * この順のまま画面に出るので、見比べに任せずに、その前で済ませる。すべて落ちれば0件でよい
+ * （画面では Google レンズを勧める）
+ */
 export function mergeResults(lists: Found[][], query: ProductQuery): Found[] {
   const merged = new Map<string, { found: Found; hits: number; rank: number }>()
   for (const list of lists) {
@@ -719,7 +926,9 @@ export function mergeResults(lists: Found[][], query: ProductQuery): Found[] {
     }
   }
   const clues = findClues(query)
-  return [...merged.values()]
+  const related = relatedTo(query, clues)
+  const sorted = [...merged.values()]
+    .filter(({ found }) => related(found.title))
     .map(({ found, hits, rank }) => ({
       found,
       score:
@@ -732,4 +941,5 @@ export function mergeResults(lists: Found[][], query: ProductQuery): Found[] {
     }))
     .sort((a, b) => b.score - a.score) // 同点なら、先の検索で見つかったものが前
     .map(({ found }) => found)
+  return limitPerHost(sorted)
 }

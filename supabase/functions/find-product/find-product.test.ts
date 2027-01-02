@@ -188,7 +188,8 @@ describe('handle', () => {
   })
   describe('複数の検索語', () => {
     const query = { ...QUERY, search_keywords: ['サンバOG グレー', 'adidas Samba OG grey'] }
-    const at = (n: number) => ({ ...RESULT, url: `https://shop.jp/products/${n}` })
+    /** 同じ店の件数の上限に当たらないよう、店を分ける */
+    const at = (n: number) => ({ ...RESULT, url: `https://shop${n}.jp/products/${n}` })
 
     it('並行して検索し、結果を1つにまとめる。数えるのは1回分だけ', async () => {
       const waiting: (() => void)[] = []
@@ -243,8 +244,9 @@ describe('handle', () => {
     const thumb = (type = 'image/jpeg', bytes: Uint8Array<ArrayBuffer> = JPEG_BYTES) =>
       new Response(bytes, { headers: { 'content-type': type } })
     const pic = (name: string) => `https://cdn.shop.jp/a/${name}.jpg`
+    /** 題名は探している商品と関連のあるものにし、同じ店の件数の上限に当たらないよう、店を分ける */
     const page = (name: string, images: string[] = [pic(name)]) => ({
-      title: name, url: `https://shop.jp/products/${name}`, images,
+      title: `サンバ ${name}`, url: `https://${name}.shop.jp/products/${name}`, images,
     })
     const scores = (...list: number[]) =>
       json({
@@ -262,9 +264,9 @@ describe('handle', () => {
           },
         ],
       })
-    /** 候補の題名と、似ている度合い */
+    /** 候補の名前（page に渡したもの）と、似ている度合い */
     const brief = (r: { candidates: { title: string; similarity: number | null }[] }) =>
-      r.candidates.map((c) => [c.title, c.similarity])
+      r.candidates.map((c) => [c.title.replace('サンバ ', ''), c.similarity])
     const search = () => answer(page('a'), page('b'), page('c'))
     const image = () => thumb()
 
@@ -294,7 +296,7 @@ describe('handle', () => {
       expect(new Headers(sent.headers).has('authorization')).toBe(false)
       expect(new Headers(sent.headers).has('x-goog-api-key')).toBe(false)
       // 403を避けるため、候補のページからの表示と同じ形にする。ページの場所までは伝えない
-      expect(new Headers(sent.headers).get('referer')).toBe('https://shop.jp/')
+      expect(new Headers(sent.headers).get('referer')).toBe('https://a.shop.jp/')
       expect(new Headers(sent.headers).get('user-agent')).toMatch(/^Mozilla\/5\.0 .*Chrome\//)
       // 関数の中だけで使う項目は返さない
       expect(Object.keys(r.candidates[0]).sort()).toEqual(['image_url', 'shop', 'similarity', 'title', 'url'])
@@ -388,24 +390,71 @@ describe('handle', () => {
       expect(brief(await second.call(body))).toEqual([['b', 0.9], ['c', 0.5], ['a', 0.4]])
       expect(models(second)).toEqual(['strong', 'normal'])
 
-      for (const ai of [
-        () => json({ error: { message: 'internal detail' } }, 400),
-        () => Promise.reject(new DOMException('internal detail', 'TimeoutError')),
-        () => new Response('<html>'),
-        () => json({ candidates: [] }),
-        () => scores(),
-      ]) {
+      expect(second.sleep).not.toHaveBeenCalled() // 別のモデルには、待たずに代える
+
+      const all = ['strong', 'normal', 'normal', 'strong']
+      for (const [ai, tried] of [
+        // 設定の間違いなどは、もう一度試しても同じ
+        [() => json({ error: { message: 'internal detail' } }, 400), ['strong', 'normal']],
+        [() => json({}, 429), all],
+        [() => Promise.reject(new DOMException('internal detail', 'TimeoutError')), all],
+        [() => new Response('<html>'), all],
+        [() => json({ candidates: [] }), all],
+        [() => scores(), all],
+      ] as [() => Response | Promise<Response>, string[]][]) {
         const s = setup({ search, image, config, ai })
         const r = await s.call(body)
         expect(r.status).toBe(200)
         expect(brief(r)).toEqual(order)
-        expect(models(s)).toEqual(['strong', 'normal'])
+        expect(models(s)).toEqual(tried)
         expect(s.claim).toHaveBeenCalledTimes(1)
       }
-      // 同じモデルなら、2回は試さない
+      // モデルが1つしかなければ、毎回待ってから試す
       const same = setup({ search, image, ai: () => json({}, 503) })
       expect(brief(await same.call(body))).toEqual(order)
-      expect(same.ai).toHaveBeenCalledTimes(1)
+      expect(same.ai).toHaveBeenCalledTimes(4)
+      expect(same.sleep.mock.calls).toEqual(RERANK.retryDelaysMs.map((ms) => [ms]))
+    })
+    it('503が続いても、少し待ってやり直し、採点できればそれを使う', async () => {
+      const config = { model: 'normal', rerankModel: 'strong' }
+      let n = 0
+      const s = setup({ search, image, config, ai: () => (++n < 3 ? json({}, 503) : scores(0.4, 0.9, 0.5)) })
+      expect(brief(await s.call(body))).toEqual([['b', 0.9], ['c', 0.5], ['a', 0.4]])
+      expect(s.ai).toHaveBeenCalledTimes(3)
+      expect(s.sleep.mock.calls).toEqual([[RERANK.retryDelaysMs[0]]])
+      expect(console.log).toHaveBeenCalledWith(
+        'find-product: rerank HTTP', 200, 'model=normal attempt=3/4 images=3',
+      )
+    })
+    it('残り時間が足りなければ、待ちもやり直しもしない', async () => {
+      const config = { model: 'normal', rerankModel: 'strong' }
+      const now = Date.now.bind(Date)
+      /** Gemini の1回ごとに、時計を ms だけ進める。回数と待ちを返す */
+      const run = async (ms: number) => {
+        let passed = 0
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + passed)
+        const s = setup({
+          search, image, config,
+          ai: () => {
+            passed += ms
+            return json({}, 503)
+          },
+        })
+        expect(brief(await s.call(body, {}, 20_000))).toEqual([['a', null], ['b', null], ['c', null]])
+        clock.mockRestore()
+        return [s.ai.mock.calls.length, s.sleep.mock.calls.length]
+      }
+      expect(await run(17_000)).toEqual([1, 0]) // 残り3秒。別のモデルも試さない
+      expect(await run(7800)).toEqual([2, 0]) // 残り4.4秒。1秒待つと、試す時間が足りない
+      expect(await run(0)).toEqual([4, 2])
+    })
+    it('見比べに失敗しても、関連のない商品は返さない', async () => {
+      const spam = ['超硬ドリルヘッド 10mm', '世界の名作文学 全集 文庫本'].map((title, i) => ({
+        title, url: `https://spam${i}.jp/products/${i}`, images: [pic(`spam${i}`)],
+      }))
+      const s = setup({ search: () => answer(...spam, page('a')), image, ai: () => json({}, 503) })
+      expect(brief(await s.call(body))).toEqual([['a', null]])
+      expect(s.image).toHaveBeenCalledTimes(1) // 画像の取得と見比べにも使わない
     })
     it('写真・キー・候補の画像・残り時間のどれかが足りなければ、見比べずに返す', async () => {
       const ai = () => scores(0.1, 0.5, 0.9)
@@ -474,8 +523,8 @@ describe('handle', () => {
       await setup({ search, image, ai: () => scores(0.9, 0.5, 0.4) }).call(body)
       await setup({ search, image, ai: () => json({ error: { message: 'internal detail' } }, 503) }).call(body)
       const logs = [...vi.mocked(console.error).mock.calls, ...vi.mocked(console.log).mock.calls].map((a) => a.join(' '))
-      expect(logs).toContain('find-product: rerank HTTP 200 model=gemini-3.8-flash attempt=1/1 images=3')
-      expect(logs).toContain('find-product: rerank HTTP 503 model=gemini-3.8-flash attempt=1/1 images=3')
+      expect(logs).toContain('find-product: rerank HTTP 200 model=gemini-3.8-flash attempt=1/4 images=3')
+      expect(logs).toContain('find-product: rerank HTTP 503 model=gemini-3.8-flash attempt=4/4 images=3')
       expect(logs).toContain('find-product: queries=1/1 found=3 kept=3 returned=3 compared=3')
       expect(logs.join()).not.toMatch(/secret|サンバ|shop\.jp|\/9j\/|internal/)
     })
@@ -758,8 +807,9 @@ describe('buildSearchTexts', () => {
 })
 
 describe('mergeResults', () => {
+  /** 題名は QUERY と関連のあるものにし、同じ店の件数の上限に当たらないよう、店を分ける */
   const found = (id: string, over: Partial<Found> = {}): Found => ({
-    title: id, url: `https://shop.jp/products/${id}`, shop: null, image_url: null, image_urls: [], ...over,
+    title: `サンバ ${id}`, url: `https://${id}.shop.jp/products/${id}`, shop: null, image_url: null, image_urls: [], ...over,
   })
   const IMAGE = 'https://cdn.shop.jp/a/1.jpg'
   const titles = (lists: Found[][], query: Partial<ProductQuery> = {}) =>
@@ -767,7 +817,7 @@ describe('mergeResults', () => {
 
   it('同じページを1件にし、画像はどちらかにあれば使う', () => {
     const a = found('a')
-    const again = found('a', { url: 'https://www.shop.jp/products/a/', image_url: IMAGE, image_urls: [IMAGE] })
+    const again = found('a', { url: 'https://www.a.shop.jp/products/a/', image_url: IMAGE, image_urls: [IMAGE] })
     expect(mergeResults([[a], [again]], QUERY)).toEqual([{ ...a, image_url: IMAGE, image_urls: [IMAGE] }])
     expect(mergeResults([], QUERY)).toEqual([])
     // 両方にあれば、先のものを先頭にして合わせる
@@ -789,18 +839,18 @@ describe('mergeResults', () => {
     }
   })
   it('複数の検索で見つかったもの、順位が高いもの、の順にする', () => {
-    expect(titles([[found('x'), found('y'), found('z')], [found('z')]])).toEqual(['z', 'x', 'y'])
+    expect(titles([[found('x'), found('y'), found('z')], [found('z')]])).toEqual(['サンバ z', 'サンバ x', 'サンバ y'])
   })
   it('知っている店と、画像のあるものを前にする', () => {
     expect(titles([[found('x'), found('shop', { shop: '楽天市場' }), found('image', { image_url: IMAGE })]])).toEqual([
-      'image', 'shop', 'x',
+      'サンバ image', 'サンバ shop', 'サンバ x',
     ])
   })
   it('題名にブランド・型番・検索語があるものを前にする', () => {
     const query = { brand: 'adidas', name: 'サンバ', search_keywords: ['adidas JI-2725', 'サンバ OG'] }
-    const list = ['yoghurt', 'サンバ', 'アディダス ji2725', 'ＡＤＩＤＡＳ スニーカー', 'adidas サンバ OG JI2725']
+    const list = ['yoghurt スニーカー', 'サンバ', 'アディダス ji2725', 'ＡＤＩＤＡＳ スニーカー', 'adidas サンバ OG JI2725']
     expect(titles([list.map((title, i) => found(String(i), { title }))], query)).toEqual([
-      'adidas サンバ OG JI2725', 'アディダス ji2725', 'ＡＤＩＤＡＳ スニーカー', 'サンバ', 'yoghurt',
+      'adidas サンバ OG JI2725', 'アディダス ji2725', 'ＡＤＩＤＡＳ スニーカー', 'サンバ', 'yoghurt スニーカー',
     ])
   })
   it('題名にヒントの語があるものを前にする', () => {
@@ -823,9 +873,84 @@ describe('mergeResults', () => {
     for (const title of [long, short]) expect(order(title)).toEqual([title, plain])
   })
   it('検索語に記号があっても壊れない', () => {
-    expect(titles([[found('x'), found('c', { title: 'a+b (c) [d]' })]], { search_keywords: ['a+b (c) [d] \\ /'] })).toEqual([
-      'a+b (c) [d]', 'x',
+    const title = 'サンバ a+b (c) [d]'
+    expect(titles([[found('x'), found('c', { title })]], { search_keywords: ['a+b (c) [d] \\ /'] })).toEqual([
+      title, 'サンバ x',
     ])
+    for (const word of ['a+b (c) [d] \\ /', '$^*?.|']) {
+      expect(titles([[found('x')]], { brand: word, hint: word })).toEqual(['サンバ x'])
+    }
+  })
+
+  describe('関連のない候補', () => {
+    /** 残った題名 */
+    const kept = (query: ProductQuery, list: string[]) => {
+      const left = new Set(mergeResults([list.map((title, i) => found(String(i), { title }))], query).map((f) => f.title))
+      return list.filter((title) => left.has(title))
+    }
+    /** 無関係の商品が候補の多くを占めた検索 */
+    const BEAMS: ProductQuery = {
+      ...COAT,
+      name: 'BEAMS HEART グレンチェックチェスターコート',
+      brand: 'BEAMS HEART',
+      search_keywords: ['BEAMS HEART グレンチェック コート', 'グレンチェックチェスターコート', 'glen plaid chesterfield coat heavy wool'],
+      hint: undefined,
+    }
+    const UNRELATED = [
+      '超硬ドリルヘッド 10mm 替刃式', 'チタンコート 六角軸ドリル 10本セット', 'TiNコートドリル', 'Heavy Duty Carbide Drill Head',
+      '世界の名作文学 全集 文庫本', 'マンチェスターの歴史 単行本', 'ベストセラー小説 グレー', 'The Heart of the Matter (Hardcover)',
+      'Novel, First Edition with Dust Jacket', 'Prince of Wales: A Biography', 'テニスコートの作り方',
+      '野球 硬式 木製バット 84cm ブラック', 'Wood Baseball Bat 33 inch Black', 'ウール 素材 メンズ 秋冬 グレー', '工具ユニット チェックリスト',
+    ]
+
+    it('ドリル・本・バットなどの題名を、コートの検索で除く。画像や検索に出た回数では残さない', () => {
+      for (const query of [BEAMS, COAT, COAT_NO_HINT]) expect(kept(query, UNRELATED)).toEqual([])
+      // ブランドが分からなくても、名前の「heart」だけでは通さない
+      expect(kept({ ...BEAMS, brand: null }, UNRELATED)).toEqual([])
+      const spam = found('s', { title: UNRELATED[0], image_url: IMAGE, image_urls: [IMAGE] })
+      expect(mergeResults([[spam], [spam], [spam], [spam]], BEAMS)).toEqual([])
+      // 知っている店でも同じ
+      expect(mergeResults([[{ ...spam, shop: '楽天市場' }]], BEAMS)).toEqual([])
+    })
+    it('柄・種類・ブランドの、どれか1つでもある題名は残す', () => {
+      const list = [
+        'BEAMS HEART / ウール混 AW', 'BEAMSHEART グレー', "MEN'S GLEN PLAID COAT", 'glen plaid', 'グレンチェック ロング アウター',
+        'ウール チェスター 紺', 'ステンカラーコートメンズ', 'Wool Overcoat', 'テーラードジャケット',
+      ]
+      expect(kept(BEAMS, list)).toEqual(list)
+      // ブランドが分からなくても、名前の英語が2語そろえば残す
+      expect(kept({ ...BEAMS, brand: null }, list.slice(0, 1))).toEqual(list.slice(0, 1))
+    })
+    it('型番だけ、モデル名だけの題名も残す', () => {
+      const list = ['サンバ OG', 'アディダスサンバ', 'JI-2725', 'Samba OG']
+      expect(kept({ ...QUERY, search_keywords: ['adidas Samba OG JI2725'] }, [...list, 'ドリル 2725', 'ヨーグルト'])).toEqual(list)
+    })
+    it('服でないものにも使う種類の語は、それを探しているときだけ手がかりにする', () => {
+      const list = ['ボトル キャップ', 'キャンバス バッグ']
+      expect(kept(BEAMS, list)).toEqual([])
+      const bag = { ...BEAMS, name: '黒のトートバッグ', brand: null, pattern: null, tags: [], search_keywords: [] }
+      expect(kept(bag, list)).toEqual([list[1]])
+    })
+    it('ヒントだけでも見分け、手がかりを作れなければ何も落とさない', () => {
+      const none: ProductQuery = {
+        name: null, brand: null, category: null, pattern: null, material: null, colors: [], tags: [], search_keywords: [],
+      }
+      const list = ['adidas サンバ', 'スニーカー', '超硬ドリルヘッド']
+      expect(kept({ ...none, hint: 'サンバOG' }, list)).toEqual(list.slice(0, 2))
+      for (const query of [{ ...none, hint: '通販' }, { ...none, name: '白い服' }]) expect(kept(query, list)).toEqual(list)
+    })
+  })
+  it('知らない店の同じホスト名は、上位の2件まで。知っている店と、ほかの店は制限しない', () => {
+    const at = (host: string, n: number, over: Partial<Found> = {}) =>
+      found(`${host}${n}`, { title: `サンバ ${host}${n}`, url: `https://${host}/products/${n}`, ...over })
+    const list = [1, 2, 3].flatMap((n) => [
+      // www の有無は、同じ店とみなす
+      at(n === 2 ? 'www.a.jp' : 'a.jp', n), at('b.jp', n), at('zozo.jp', n, { shop: 'ZOZOTOWN' }),
+    ])
+    const urls = mergeResults([list], QUERY).map((f) => f.url)
+    expect(urls.filter((u) => u.includes('a.jp'))).toEqual(['https://a.jp/products/1', 'https://www.a.jp/products/2'])
+    expect(urls.filter((u) => u.includes('b.jp'))).toEqual(['https://b.jp/products/1', 'https://b.jp/products/2'])
+    expect(urls.filter((u) => u.includes('zozo.jp'))).toHaveLength(3)
   })
 })
 
@@ -942,6 +1067,10 @@ describe('productUrl', () => {
     expect(productUrl('https://shop.jp/products/story-tee')).not.toBeNull()
     expect(productUrl('https://shop.jp/products/review-coat')).not.toBeNull()
     expect(productUrl('https://preview.shop.jp/products/a')).not.toBeNull()
+    // 無関係の商品ばかりを出した、怪しいサイト
+    for (const host of ['ailitigationlogic.com', 'www.ailitigationlogic.com']) {
+      expect(productUrl(`https://${host}/products/1`), host).toBeNull()
+    }
     // 名前の一部が同じだけのサイトは除かない
     expect(productUrl('https://netflix.com/products/a')).not.toBeNull()
   })
