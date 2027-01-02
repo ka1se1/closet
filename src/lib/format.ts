@@ -49,15 +49,6 @@ export function formatDateTime(time: number, now = new Date()): string {
   return `${year}${d.getMonth() + 1}月${d.getDate()}日 ${d.getHours()}:${minutes}`
 }
 
-/** 1回着るごとの金額。価格が未登録か、まだ着ていなければ null */
-export function costPerWear(price: number | null, wearCount: number | null): number | null {
-  return price === null || !wearCount ? null : Math.round(price / wearCount)
-}
-
-export function formatPrice(value: number | null): string | null {
-  return value === null ? null : `¥${value.toLocaleString('ja-JP')}`
-}
-
 export function formatTempRange(min: number | null, max: number | null): string | null {
   if (min === null && max === null) return null
   if (min === null) return `${max}℃ 以下`

@@ -8,7 +8,7 @@ import {
   toPickedProduct,
 } from './products'
 
-const CANDIDATE = { title: 'サンバ', url: 'https://www.shop.jp/1', shop: null, price: 15400, image_url: null }
+const CANDIDATE = { title: 'サンバ', url: 'https://www.shop.jp/1', shop: null, image_url: null }
 const PHOTO = 'https://cdn.shop.jp/found.jpg'
 
 it('候補の応答を確かめ、使えないものと重複を捨てる', () => {
@@ -22,10 +22,10 @@ it('候補の応答を確かめ、使えないものと重複を捨てる', () =
         CANDIDATE,
         { ...CANDIDATE, url: 'javascript:alert(1)' },
         { ...CANDIDATE, title: ' ' },
-        { ...CANDIDATE, url: 'https://www.shop.jp/2', price: '100' },
+        { ...CANDIDATE, url: 'https://www.shop.jp/2', price: 100 }, // 以前の Edge Function の応答
       ],
     })?.candidates,
-  ).toEqual([CANDIDATE, { ...CANDIDATE, url: 'https://www.shop.jp/2', price: null }])
+  ).toEqual([CANDIDATE, { ...CANDIDATE, url: 'https://www.shop.jp/2' }])
 })
 
 it('候補の画像は http(s) のURLだけを受け取り、なければ null にする', () => {
@@ -47,16 +47,14 @@ it('Search Suggestions を受け取り、リンクが新しいタブで開く文
   expect(doc).toContain("default-src 'none'")
 })
 
-it('商品ページの内容を優先し、なければ検索時の情報と分かるように出す', () => {
-  expect(describeCandidate(CANDIDATE, null)).toEqual({
-    title: 'サンバ', shop: 'shop.jp', price: '¥15,400（検索時の情報）', image: null,
-  })
+it('商品ページの内容を優先し、なければ検索時の情報を出す', () => {
+  expect(describeCandidate(CANDIDATE, null)).toEqual({ title: 'サンバ', shop: 'shop.jp', image: null })
   const product = {
     url: CANDIDATE.url, name: '正式名称', brand: null, image_url: 'https://www.shop.jp/1.jpg',
-    price: 12000, currency: 'JPY', site_name: 'SHOP',
+    site_name: 'SHOP',
   }
   expect(describeCandidate(CANDIDATE, product)).toEqual({
-    title: '正式名称', shop: 'SHOP', price: '¥12,000', image: 'https://www.shop.jp/1.jpg',
+    title: '正式名称', shop: 'SHOP', image: 'https://www.shop.jp/1.jpg',
   })
 
   // 写真は、商品ページになければ検索時のものを出す
@@ -66,14 +64,14 @@ it('商品ページの内容を優先し、なければ検索時の情報と分�
   expect(describeCandidate(found, product).image).toBe('https://www.shop.jp/1.jpg')
 })
 
-it('取り込む内容は商品ページを優先し、読めなければ検索時の情報を使う。検索時の価格は入れない', () => {
+it('取り込む内容は商品ページを優先し、読めなければ検索時の情報を使う', () => {
   const found = { ...CANDIDATE, shop: 'SHOP', image_url: PHOTO }
   expect(toPickedProduct(found, null)).toEqual({
-    url: CANDIDATE.url, name: 'サンバ', brand: null, image_url: PHOTO, price: null, currency: null, site_name: 'SHOP',
+    url: CANDIDATE.url, name: 'サンバ', brand: null, image_url: PHOTO, site_name: 'SHOP',
   })
   const product = {
     url: CANDIDATE.url, name: '正式名称', brand: null, image_url: 'https://www.shop.jp/1.jpg',
-    price: null, currency: null, site_name: null,
+    site_name: null,
   }
   expect(toPickedProduct(found, product)).toEqual(product)
   expect(toPickedProduct(found, { ...product, image_url: null })).toEqual({ ...product, image_url: PHOTO })

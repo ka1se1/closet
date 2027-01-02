@@ -4,15 +4,7 @@ import { ItemImage } from '../components/ItemImage'
 import { ColorDot, ConfirmDialog, EditLink, FavoriteButton, WearAction } from '../components/parts'
 import { resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
-import {
-  costPerWear,
-  dateKey,
-  formatDate,
-  formatPrice,
-  formatTempRange,
-  safeHttpUrl,
-  weekday,
-} from '../lib/format'
+import { dateKey, formatDate, formatTempRange, safeHttpUrl, weekday } from '../lib/format'
 import { categoryLabel, formalityLabel, seasonsLabel } from '../lib/labels'
 import { replaceRoute } from '../lib/router'
 import type { ClosetItem } from '../lib/types'
@@ -36,8 +28,6 @@ export function ItemPage({ item }: { item: ClosetItem }) {
     ['フォーマル度', item.formality === null ? null : formalityLabel(item.formality)],
     ['気温の目安', formatTempRange(item.temp_min, item.temp_max)],
     ['タグ', item.tags.join('・')],
-    ['購入日', formatDate(item.purchase_date)],
-    ['購入場所', item.purchase_place],
     [
       '商品ページ',
       url && (
@@ -104,14 +94,6 @@ export function ItemPage({ item }: { item: ClosetItem }) {
                 {formatDate(item.last_worn_at) ?? '—'}
                 <small>{weekday(item.last_worn_at)}</small>
               </dd>
-            </div>
-            <div>
-              <dt>購入価格</dt>
-              <dd>{formatPrice(item.purchase_price) ?? '—'}</dd>
-            </div>
-            <div>
-              <dt>1回あたり</dt>
-              <dd>{formatPrice(costPerWear(item.purchase_price, item.wear_count)) ?? '—'}</dd>
             </div>
           </dl>
 

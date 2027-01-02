@@ -29,7 +29,7 @@ export type AppDatabase = Omit<Database, 'public'> & {
 
 type ItemRow = AppDatabase['public']['Tables']['closet_items']['Row']
 
-export type ClosetItem = Omit<ItemRow, 'embedding' | 'rating' | 'resale_estimate'> & {
+export type ClosetItem = Omit<ItemRow, 'embedding' | 'rating'> & {
   brand_name: string | null
   tags: string[]
 }
@@ -47,9 +47,6 @@ export type ItemFields = Pick<
   | 'formality'
   | 'temp_min'
   | 'temp_max'
-  | 'purchase_price'
-  | 'purchase_date'
-  | 'purchase_place'
   | 'original_url'
   | 'image_url'
 >
@@ -113,8 +110,6 @@ export type ImportedProduct = {
   name: string | null
   brand: string | null
   image_url: string | null
-  price: number | null
-  currency: string | null
   site_name: string | null
 }
 
@@ -124,7 +119,7 @@ export type Profile = Omit<Gen['profiles']['Row'], 'created_at' | 'style_prefs'>
 /** 画像の表示に必要な列。自分の服にも、共有された服にも使う */
 export type ItemLook = Pick<ClosetItem, 'name' | 'category' | 'colors' | 'image_url' | 'image_path'>
 
-/** 0005 のビューで見える列だけ。価格や購入場所などは、もともと届かない */
+/** 0005 のビューで見える列だけ。ブランドや素材などは、もともと届かない */
 export type SharedItem = ItemLook &
   Pick<
     ClosetItem,

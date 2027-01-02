@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULTS as RECOGNIZE_DEFAULTS } from '../recognize-item/handler.ts'
 import { DEFAULTS, handle, LIMITS, parseLimit, type Config, type Deps } from './handler.ts'
-import { buildSearchText, MAX, parseQuery, pickImage, productUrl, readPrice, readResults, type ProductQuery } from './search.ts'
+import { buildSearchText, MAX, parseQuery, pickImage, productUrl, readResults, type ProductQuery } from './search.ts'
 
 const QUERY: ProductQuery = {
   name: 'adidas サンバOG',
@@ -16,7 +16,7 @@ const QUERY: ProductQuery = {
 const PAGE = 'https://shop.jp/products/samba'
 /** Tavily の検索結果の1件 */
 const RESULT = { title: 'サンバ OG', url: PAGE, content: '販売価格 ¥15,400（税込）', score: 0.9 }
-const FOUND = { title: 'サンバ OG', url: PAGE, shop: null, price: 15400, image_url: null }
+const FOUND = { title: 'サンバ OG', url: PAGE, shop: null, image_url: null }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const answer = (...results: unknown[]) => json({ query: 'x', answer: null, images: [], results, response_time: 1 })
@@ -342,38 +342,6 @@ describe('productUrl', () => {
   })
 })
 
-describe('readPrice', () => {
-  it('価格と分かる金額が1つだけなら読む', () => {
-    for (const text of [
-      '販売価格 ¥15,400（税込）',
-      '価格：15,400円',
-      '１５，４００円（税込）',
-      '税込 ￥15400 送料無料',
-      '価格 15,400円 カートに入れる 15,400円',
-    ]) {
-      expect(readPrice(text), text).toBe(15400)
-    }
-  })
-  it('商品の価格と言い切れなければ null にする', () => {
-    for (const text of [
-      '人気のスニーカー ¥15,400',
-      '価格 15,400円 関連商品 9,900円',
-      '送料 550円（税込）',
-      '通常価格 15,400円（税込）',
-      '税込 5,000円以上で送料無料',
-      '価格 1,000円OFF',
-      '価格 約1万5000円',
-      '価格 0円',
-      '価格 $120',
-      '',
-      null,
-      15400,
-    ]) {
-      expect(readPrice(text), String(text)).toBeNull()
-    }
-  })
-})
-
 describe('pickImage', () => {
   const pick = (...images: unknown[]) => pickImage(images, new URL(PAGE))
   const PHOTO = 'https://cdn.shop.jp/a/1.jpg'
@@ -518,8 +486,12 @@ describe('readResults', () => {
     const url = 'https://www.buyma.com/r/-C1001/model:SAMBA/OG?af=713'
     expect(candidates({ ...RESULT, url, images: [url] })).toEqual([{ ...FOUND, url, image_url: null }])
   })
-  it('題名を整え、抜粋から読めない価格は null にする', () => {
-    expect(candidates({ ...RESULT, title: ' サンバ\n OG ', content: undefined })).toEqual([{ ...FOUND, price: null }])
+  it('抜粋に価格があっても、候補には含めない', () => {
+    expect(RESULT.content).toContain('¥15,400')
+    expect(Object.keys(candidates(RESULT)![0]).sort()).toEqual(['image_url', 'shop', 'title', 'url'])
+  })
+  it('題名を整え、長すぎれば切り詰める', () => {
+    expect(candidates({ ...RESULT, title: ' サンバ\n OG ', content: undefined })).toEqual([FOUND])
     expect(candidates({ ...RESULT, title: 'あ'.repeat(999) })?.[0].title).toHaveLength(MAX.title)
   })
 })

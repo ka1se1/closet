@@ -133,7 +133,7 @@ it('デモ: 一覧・検索・詳細・コーデを閲覧でき、書き込み�
   expect(document.querySelector('.heart')?.getAttribute('aria-pressed')).toBe('false')
 
   await goTo('#/demo/item/demo-2')
-  for (const text of ['サンバOG', 'オールシーズン', '2026.12.30水', '¥15,400', '¥1,283']) {
+  for (const text of ['サンバOG', 'オールシーズン', '2026.12.30水']) {
     expect(pageText()).toContain(text)
   }
   await click('削除')
@@ -236,6 +236,9 @@ it('追加: DBに拒否されたら写真を片付け、再送すると保存さ
   await waitForText('着用回数')
   expect(window.location.hash).toMatch(/^#\/item\/[0-9a-f-]{36}$/)
   expect(pageText()).toContain('テストシャツ')
+  // なくした列を送ると、0008 の適用後に保存できなくなる
+  const sent = calls.findLast((c) => c.path === '/rest/v1/closet_items' && c.method === 'POST')!.body
+  expect(Object.keys(sent as object).filter((key) => /^(purchase|resale)_/.test(key))).toEqual([])
 })
 
 it('デモ: 着用を記録して取り消せる。コーデで同じ服を二重に数えない', async () => {
@@ -298,8 +301,29 @@ it('デモ: 絞り込みと並べ替え、統計', async () => {
   expect(document.querySelectorAll('.card')).toHaveLength(9)
 
   await goTo('#/demo/log/stats')
-  for (const text of ['しばらく着ていない服', '1回あたりのコスト', '価格が未登録の4点', '色の偏り']) {
+  for (const text of ['しばらく着ていない服', 'カテゴリの偏り', '色の偏り']) {
     expect(pageText()).toContain(text)
+  }
+})
+
+/** 購入情報の画面に出ていた言葉と金額 */
+const PURCHASE_TEXT = /購入|価格|コスト|1回あたり|[¥￥]|\d円/
+
+it('購入情報: 詳細・フォーム・統計・並べ替え・共有の説明のどこにも出さない', async () => {
+  await open('#/demo')
+  for (const [hash, text] of [
+    ['#/demo', '最後に着た日が古い順'],
+    ['#/demo/item/demo-2', '着用回数'],
+    ['#/demo/item/demo-2/edit', 'フォーマル度'],
+    ['#/demo/new', '気温の下限'],
+    ['#/demo/log', '統計'],
+    ['#/demo/log/stats', '色の偏り'],
+    ['#/demo/profile', '見えないもの'],
+  ]) {
+    await goTo(hash)
+    await waitForText(text)
+    expect(pageText(), hash).not.toMatch(PURCHASE_TEXT)
+    expect(document.querySelector('input[type=date]'), hash).toBeNull()
   }
 })
 
@@ -349,7 +373,7 @@ it('着用記録: 服とコーデを添えて送り、数え直した値を表�
   signIn()
   const row = {
     id: 'i1', user_id: USER.id, name: 'シャツ', category: 'tops', wear_count: 1,
-    formality: null, temp_min: null, temp_max: null, purchase_price: null,
+    formality: null, temp_min: null, temp_max: null,
   }
   const wear = { id: 'w1', worn_on: '', item_id: 'i1', outfit_id: null, created_at: null }
   handler = ({ method, path, body }) => {
@@ -405,10 +429,12 @@ it('URL取り込み: 空いている項目だけを埋め、失敗したら手�
   await waitForText('断られました（403）。下の欄に手で入力して保存できます。')
   ok = true
   await click('読み取る')
-  await waitForText('空いている項目に入れました')
+  await waitForText('名前・ブランドを読み取り、空いている項目に入れました')
   const values = [...document.querySelectorAll('input')].map((i) => i.value)
-  expect(values).toEqual(expect.arrayContaining(['自分で付けた名前', 'ACME', '1980', 'SHOP']))
-  expect(values).not.toContain('商品名')
+  expect(values).toEqual(expect.arrayContaining(['自分で付けた名前', 'ACME']))
+  // 以前の Edge Function が価格を返しても、価格と店の名前は入れない
+  for (const unused of ['商品名', '1980', 'SHOP']) expect(values).not.toContain(unused)
+  expect(pageText()).not.toMatch(PURCHASE_TEXT)
   expect(values).toContain('https://shop.jp/1.jpg')
   expect(pageText()).toContain('画像は「サイトの画像」に入れました')
   expect(pressed('サイトの画像')).toBe('true')
@@ -471,7 +497,7 @@ it('画像の選択: サイトの画像をメインにすると、認識も保�
 
 const STORED = {
   id: 'i1', user_id: USER.id, name: 'シャツ', category: 'tops', wear_count: 0,
-  formality: null, temp_min: null, temp_max: null, purchase_price: null,
+  formality: null, temp_min: null, temp_max: null,
   image_path: `${USER.id}/i1/1.jpg`, image_url: 'https://shop.jp/1.jpg', brands: null, item_tags: [],
 }
 
@@ -952,7 +978,7 @@ it('AI認識: 写真から空いている項目を埋め、商品ページで名
       }
     }
     if (path === '/functions/v1/import-url') {
-      return { body: { product: { url: 'https://shop.jp/1', name: '商品名', brand: 'ACME', price: 1980, currency: 'JPY' } } }
+      return { body: { product: { url: 'https://shop.jp/1', name: '商品名', brand: 'ACME' } } }
     }
     if (path.startsWith('/storage/')) return { body: { Key: 'x', path: 'x', Id: 'x' } }
     if (path === '/rest/v1/brands' && method === 'POST') return { status: 201, body: { id: 'b1', name: 'ACME' } }
@@ -1002,7 +1028,7 @@ it('AI認識: 写真から空いている項目を埋め、商品ページで名
   })
   await click('読み取る')
   await waitForText('空いている項目に入れました')
-  expect(inputValues()).toEqual(expect.arrayContaining(['商品名', 'ACME', '1980', 'リネン']))
+  expect(inputValues()).toEqual(expect.arrayContaining(['商品名', 'ACME', 'リネン']))
 
   // 自動では保存しない。タグの保存に失敗しても、服は保存される
   expect(calls.some((c) => c.path === '/rest/v1/closet_items' && c.method === 'POST')).toBe(false)
@@ -1183,6 +1209,7 @@ it('商品候補: 押したときだけ探し、選んだ候補の写真と情�
     if (path === FIND) {
       return {
         body: {
+          // price は以前の Edge Function の応答。届いても使わない
           candidates: [
             { title: '候補A', url: 'https://a.jp/1', shop: 'A店', price: 9999 },
             { title: '候補B', url: 'https://b.jp/1', shop: null, price: 2000 },
@@ -1229,8 +1256,9 @@ it('商品候補: 押したときだけ探し、選んだ候補の写真と情�
       tags: ['ローカット'], search_keywords: ['グレー スニーカー'],
     },
   })
-  expect(pageText()).toContain('A店・¥1,980')
-  expect(pageText()).toContain('b.jp・¥2,000（検索時の情報）')
+  const shops = [...document.querySelectorAll('.candidate-title + .recognition-note')].map((e) => e.textContent)
+  expect(shops).toEqual(['A店', 'b.jp', 'C店'])
+  expect(pageText()).not.toMatch(PURCHASE_TEXT)
   expect(document.querySelector('.candidate-image img')?.getAttribute('src')).toBe('https://a.jp/1.jpg')
   // Search Suggestions は、スクリプトも同一オリジンも許可しない枠の中にだけ出す
   const frames = document.querySelectorAll<HTMLIFrameElement>('iframe.search-suggestions')
@@ -1241,18 +1269,17 @@ it('商品候補: 押したときだけ探し、選んだ候補の写真と情�
   // 正解がないときの逃げ道は残る
   expect(document.querySelectorAll('.search-links a')).toHaveLength(3)
 
-  // ページを読み取れない候補も、検索時の写真と情報で取り込める。検索時の価格は入れない
+  // ページを読み取れない候補も、検索時の写真と情報で取り込める
   const thumbnails = [...document.querySelectorAll('.candidate-image img')].map((i) => i.getAttribute('src'))
   expect(thumbnails).toEqual(['https://a.jp/1.jpg', 'https://b.jp/1.jpg', 'https://cdn.c.jp/1.jpg'])
-  expect(pageText()).toContain('C店・¥3,000（検索時の情報）')
   await click('「候補C」（C店）を選ぶ')
-  await waitForText('ページは読み取れなかったため、検索時の情報で取り込みました。価格は入れていません。')
+  await waitForText('ページは読み取れなかったため、検索時の情報で取り込みました。')
   expect(document.querySelector('.candidate[aria-pressed=true]')?.textContent).toMatch(/候補C.*取り込みました/)
-  expect(pageText()).toContain('名前・購入場所を空いている項目に入れました。画像は「サイトの画像」に入れました。')
+  expect(pageText()).toContain('名前を空いている項目に入れました。画像は「サイトの画像」に入れました。')
   expect(inputValues()).toEqual(
-    expect.arrayContaining(['候補C', 'AI BRAND', 'C店', 'https://c.jp/1', 'https://cdn.c.jp/1.jpg']),
+    expect.arrayContaining(['候補C', 'AI BRAND', 'https://c.jp/1', 'https://cdn.c.jp/1.jpg']),
   )
-  expect(inputValues()).not.toContain('3000')
+  for (const unused of ['3000', 'C店']) expect(inputValues()).not.toContain(unused)
   expect([pressed('自分の写真'), pressed('サイトの画像')]).toEqual(['true', 'false'])
 
   // 続けてほかの候補を選ぶと、入れ替わる
@@ -1260,20 +1287,21 @@ it('商品候補: 押したときだけ探し、選んだ候補の写真と情�
   await waitFor(() => expect(inputValues()).toContain('商品A'))
   expect(document.querySelector('.candidate[aria-pressed=true]')?.textContent).toMatch(/商品A.*取り込みました/)
   expect(pageText()).not.toContain('検索時の情報で取り込みました')
-  for (const old of ['候補C', 'C店', 'https://cdn.c.jp/1.jpg']) expect(inputValues()).not.toContain(old)
+  for (const old of ['候補C', 'https://cdn.c.jp/1.jpg']) expect(inputValues()).not.toContain(old)
   expect(inputValues()).toEqual(
-    expect.arrayContaining(['商品A', 'ACME', '1980', 'A店', 'https://a.jp/1', 'https://a.jp/1.jpg']),
+    expect.arrayContaining(['商品A', 'ACME', 'https://a.jp/1', 'https://a.jp/1.jpg']),
   )
+  for (const unused of ['1980', 'A店']) expect(inputValues()).not.toContain(unused)
   // サイトの画像は候補に入るだけで、メインは自分の写真のまま。認識結果と候補も残る
   expect([pressed('自分の写真'), pressed('サイトの画像')]).toEqual(['true', 'false'])
   expect(pageText()).toContain('タップすると切り替わります')
 
-  // 選び直したら、前の候補の価格や購入場所を残さない
+  // 選び直したら、前の候補の名前やブランド、画像を残さない
   await click('「商品B」（b.jp）を選ぶ')
   await waitFor(() => expect(inputValues()).toContain('商品B'))
   const values = inputValues()
   expect(values).toEqual(expect.arrayContaining(['BETA', 'https://b.jp/1', 'https://b.jp/1.jpg']))
-  for (const old of ['商品A', 'ACME', '1980', 'A店']) expect(values).not.toContain(old)
+  for (const old of ['商品A', 'ACME', 'https://a.jp/1.jpg']) expect(values).not.toContain(old)
   // 一覧で読み取った分を使い回す。読み取れなかったCだけ、選んだときに取り直す
   const fetched = calls.filter((c) => c.path === '/functions/v1/import-url').map((c) => c.body)
   expect(fetched).toEqual(['a', 'b', 'c', 'c'].map((h) => ({ url: `https://${h}.jp/1` })))
@@ -1309,7 +1337,7 @@ it('商品候補: 上限・候補なし・全滅のそれぞれで、理由と�
   await click('商品候補を探す')
   await waitForText('候補は見つかりませんでした')
   expect(document.querySelectorAll('.search-suggestions')).toHaveLength(1)
-  found = { body: { candidates: [{ title: '候補', url: 'https://a.jp/1', shop: null, price: null }] } }
+  found = { body: { candidates: [{ title: '候補', url: 'https://a.jp/1', shop: null }] } }
   await click('候補を探し直す')
   await waitForText('どの候補もページを読み取れませんでした。断られました。')
   expect(pageText()).toContain('検索時の情報（名前や写真など）だけを取り込めます')
@@ -1334,8 +1362,9 @@ it('デモ: 見本の候補を選ぶと、通信せずにサイトの画像が�
   await click('「サンバ OG グレー（見本）」（見本ストアA）を選ぶ')
   await waitFor(() => expect(pressed('サイトの画像')).toBe('true'))
   expect(inputValues()).toEqual(
-    expect.arrayContaining(['サンバ OG グレー（見本）', '15400', 'https://shop-a.example/products/samba-og-grey']),
+    expect.arrayContaining(['サンバ OG グレー（見本）', 'https://shop-a.example/products/samba-og-grey']),
   )
+  expect(pageText()).not.toMatch(PURCHASE_TEXT)
   expect(calls).toEqual([])
 })
 
@@ -1574,6 +1603,32 @@ it('オフライン: サーバーの不調でも前回のデータを出し、�
   await comeBack()
   await waitFor(() => expect(document.querySelector('.offline-bar')).toBeNull())
 })
+
+it('オフライン: 前の版が残した購入情報は表示せず、つながると端末からも消える', async () => {
+  await visitOnce()
+  const snapshot = JSON.parse(localStorage.getItem(SNAPSHOT)!)
+  Object.assign(snapshot.data.items[0], {
+    purchase_price: 15400, purchase_date: '2026-01-02', purchase_place: '古い店', resale_estimate: 3000,
+  })
+  localStorage.setItem(SNAPSHOT, JSON.stringify(snapshot))
+  disconnected = true
+  await open('#/item/i1')
+  await waitForText('オフラインです')
+  expect(pageText()).toContain('シャツ')
+  expect(pageText()).not.toMatch(PURCHASE_TEXT)
+  for (const old of ['古い店', '15,400', '2026.01.02']) expect(pageText()).not.toContain(old)
+
+  await setOnline(true)
+  // 圏外で始めた読み込みの再試行が終わるまで、少し待つことがある
+  for (let i = 0; i < 20 && document.querySelector('.offline-bar'); i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 500))
+    })
+  }
+  expect(document.querySelector('.offline-bar')).toBeNull()
+  expect(localStorage.getItem(SNAPSHOT)).toContain('シャツ')
+  expect(localStorage.getItem(SNAPSHOT)).not.toMatch(/purchase_|resale_/)
+}, 20_000)
 
 it('オフライン: 別の人のデータは、ログインしたときに消す', async () => {
   localStorage.setItem('closet:snapshot:someone', '{}')

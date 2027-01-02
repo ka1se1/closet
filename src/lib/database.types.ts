@@ -78,11 +78,7 @@ export type Database = {
           name: string | null
           original_url: string | null
           pattern: string | null
-          purchase_date: string | null
-          purchase_place: string | null
-          purchase_price: number | null
           rating: number | null
-          resale_estimate: number | null
           season: string[] | null
           size: string | null
           temp_max: number | null
@@ -107,11 +103,7 @@ export type Database = {
           name?: string | null
           original_url?: string | null
           pattern?: string | null
-          purchase_date?: string | null
-          purchase_place?: string | null
-          purchase_price?: number | null
           rating?: number | null
-          resale_estimate?: number | null
           season?: string[] | null
           size?: string | null
           temp_max?: number | null
@@ -135,11 +127,7 @@ export type Database = {
           name?: string | null
           original_url?: string | null
           pattern?: string | null
-          purchase_date?: string | null
-          purchase_place?: string | null
-          purchase_price?: number | null
           rating?: number | null
-          resale_estimate?: number | null
           season?: string[] | null
           size?: string | null
           temp_max?: number | null

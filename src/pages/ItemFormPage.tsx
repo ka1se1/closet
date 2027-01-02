@@ -7,7 +7,6 @@ import { hasChanges, sameValue } from '../lib/changes'
 import { COMMON_COLORS, parseColors, resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
 import { safeHttpUrl } from '../lib/format'
-import { priceInYen } from '../lib/importUrl'
 import {
   chooseMain,
   initialImages,
@@ -49,15 +48,12 @@ function initialValues(item: ClosetItem | null) {
     formality: text(item?.formality),
     temp_min: text(item?.temp_min),
     temp_max: text(item?.temp_max),
-    purchase_price: text(item?.purchase_price),
-    purchase_date: text(item?.purchase_date),
-    purchase_place: text(item?.purchase_place),
     original_url: text(item?.original_url),
   }
 }
 type Values = ReturnType<typeof initialValues>
 /** 商品ページの内容を入れる先 */
-type ProductKey = 'name' | 'purchase_price' | 'purchase_place' | 'brand' | 'siteUrl'
+type ProductKey = 'name' | 'brand' | 'siteUrl'
 
 function toInteger(label: string, value: string): number | null {
   if (!value.trim()) return null
@@ -80,10 +76,6 @@ function toFields(v: Values, colors: string[], season: string[], imageUrl: strin
   if (temp_min !== null && temp_max !== null && temp_min > temp_max) {
     throw new Error('気温の下限が上限より高くなっています。')
   }
-  const purchase_price = toInteger('購入価格', v.purchase_price)
-  if (purchase_price !== null && purchase_price < 0) {
-    throw new Error('購入価格は0以上で入力してください。')
-  }
   return {
     name: v.name.trim(),
     category: v.category,
@@ -95,9 +87,6 @@ function toFields(v: Values, colors: string[], season: string[], imageUrl: strin
     formality: toInteger('フォーマル度', v.formality),
     temp_min,
     temp_max,
-    purchase_price,
-    purchase_date: orNull(v.purchase_date),
-    purchase_place: orNull(v.purchase_place),
     original_url: toUrl('商品ページURL', v.original_url),
     image_url: toUrl('画像URL', imageUrl),
   }
@@ -242,7 +231,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const [imported, setImported] = useState<string | null>(null)
 
   // 直前に選んだ候補が入れた値と、その前の値。別の候補を選び直したら、いったん元に戻してから
-  // 入れる。選び間違えた商品の名前や価格が、「入力済み」として残らないようにするため
+  // 入れる。選び間違えた商品の名前や画像が、「入力済み」として残らないようにするため
   const lastPick = useRef<{ [K in ProductKey]?: { value: string; before: string } }>({})
 
   /**
@@ -270,21 +259,11 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       if (value !== before) applied[key] = { value, before }
     }
 
-    const price = priceInYen(product)
-    const found = {
-      name: text(product.name),
-      purchase_price: text(price),
-      purchase_place: text(product.site_name),
-    }
-    const next: Partial<Values> = pickedUrl === null ? {} : { original_url: pickedUrl }
-    for (const k of ['name', 'purchase_price', 'purchase_place'] as const) {
-      const before = base(k, now.values[k])
-      const replaceable = !before.trim() || (k === 'name' && before === guess.name)
-      const value = found[k] && replaceable ? found[k] : before
-      next[k] = value
-      note(k, before, value)
-    }
-    setValues((v) => ({ ...v, ...next }))
+    const nameBefore = base('name', now.values.name)
+    const nameReplaceable = !nameBefore.trim() || nameBefore === guess.name
+    const name = product.name && nameReplaceable ? product.name : nameBefore
+    note('name', nameBefore, name)
+    setValues((v) => ({ ...v, name, original_url: pickedUrl ?? v.original_url }))
 
     const brandBefore = base('brand', now.brandName)
     const replaceable = !brandBefore.trim() || brandBefore === guess.brand
@@ -318,22 +297,16 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     const names: [unknown, string][] = [
       [product.name, '名前'],
       [product.brand, 'ブランド'],
-      [price, '価格'],
-      [product.site_name, '購入場所'],
     ]
     const labels = names.filter(([v]) => v !== null).map(([, label]) => label)
-    const foreign =
-      product.price !== null && price === null
-        ? `価格は円ではない（${product.currency}）ため、入れていません。`
-        : ''
     const source = pageRead
       ? ''
-      : 'ページは読み取れなかったため、検索時の情報で取り込みました。価格は入れていません。'
+      : 'ページは読み取れなかったため、検索時の情報で取り込みました。'
     const filled =
       labels.length > 0
         ? `${labels.join('・')}を${pageRead ? '読み取り、' : ''}空いている項目に入れました。`
         : ''
-    setImported(`${source}${filled}${imageNote}${foreign}内容を確認し、カテゴリを選んで保存してください。`)
+    setImported(`${source}${filled}${imageNote}内容を確認し、カテゴリを選んで保存してください。`)
   }
 
   /** 「商品ページURL」欄のページを読み取る */
@@ -561,7 +534,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
             <p className="hint">
               {repo.demo
                 ? 'URLからの自動入力は、ログインすると使えます。デモでは下の欄に手で入力してください。'
-                : '「読み取る」を押すと、名前・ブランド・価格・画像を自動で入れます。読み取れないサイトもあります。'}
+                : '「読み取る」を押すと、名前・ブランド・画像を自動で入れます。読み取れないサイトもあります。'}
             </p>
             {importing.error && (
               <p className="form-error" role="alert">
@@ -731,21 +704,6 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
               <input type="number" step="1" {...bind('temp_max')} />
             </Field>
           </div>
-        </section>
-
-        <section>
-          <h2>購入情報</h2>
-          <div className="two-col">
-            <Field label="購入価格（円）">
-              <input type="number" inputMode="numeric" min="0" step="1" {...bind('purchase_price')} />
-            </Field>
-            <Field label="購入日">
-              <input type="date" {...bind('purchase_date')} />
-            </Field>
-          </div>
-          <Field label="購入場所">
-            <input type="text" {...bind('purchase_place')} />
-          </Field>
         </section>
 
         {error && (

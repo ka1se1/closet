@@ -2,11 +2,16 @@
 // public/sw.js のキャッシュに残し、どちらもログアウトで消す。
 
 import { AUTH_STORAGE_KEY } from './config'
-import type { AppData, Repo } from './types'
+import type { AppData, ClosetItem, Repo } from './types'
 
 const PREFIX = 'closet:snapshot:'
-/** AppData の形を変えたら上げる。古い形のものは読まずに捨てる */
+/** AppData の形を変えたら上げる。古い形のものは読まずに捨てる（項目を減らすだけなら REMOVED_KEYS） */
 const VERSION = 1
+/**
+ * 服からなくした項目（0008 の購入情報）。前の版が残したデータには入っているので、読むときに
+ * 取り除く。VERSION を上げて捨てると、次につながるまでオフラインで見られなくなるため
+ */
+const REMOVED_KEYS = ['purchase_price', 'purchase_date', 'purchase_place', 'resale_estimate']
 
 /** 写真のキャッシュの名前。public/sw.js と合わせる */
 const PHOTO_CACHES = ['closet-photos', 'closet-photos-external']
@@ -31,12 +36,19 @@ export function saveSnapshot(userId: string, data: AppData, savedAt: number) {
   }
 }
 
+const withoutRemoved = (item: ClosetItem) =>
+  Object.fromEntries(
+    Object.entries(item).filter(([key]) => !REMOVED_KEYS.includes(key)),
+  ) as ClosetItem
+
 export function loadSnapshot(userId: string): Snapshot | null {
   try {
-    const { version, savedAt, data } = JSON.parse(localStorage.getItem(PREFIX + userId) ?? '{}')
+    const { version, savedAt, data }: { version?: unknown; savedAt?: unknown; data?: AppData } =
+      JSON.parse(localStorage.getItem(PREFIX + userId) ?? '{}')
     if (version !== VERSION || typeof savedAt !== 'number') return null
     // 別のユーザーのデータを、取り違えて出さない
-    return data?.profile?.user_id === userId ? { savedAt, data } : null
+    if (data?.profile?.user_id !== userId) return null
+    return { savedAt, data: { ...data, items: data.items.map(withoutRemoved) } }
   } catch {
     return null
   }

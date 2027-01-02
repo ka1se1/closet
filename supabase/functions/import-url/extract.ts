@@ -1,12 +1,10 @@
-// 商品ページのHTMLから、名前・ブランド・画像・価格を読み取る純関数。
+// 商品ページのHTMLから、名前・ブランド・画像・サイト名を読み取る純関数。
 // vitest からも読み込むため、Deno 固有の API は使わない。
 
 export type Product = {
   name: string | null
   brand: string | null
   image_url: string | null
-  price: number | null
-  currency: string | null
   site_name: string | null
 }
 
@@ -144,35 +142,6 @@ function findProduct(roots: unknown[]): Obj | null {
   return group
 }
 
-/** 「¥15,400」「15400.00」→ 15400。読めなければ null */
-export function parsePrice(v: unknown): number | null {
-  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null
-  if (typeof v !== 'string') return null
-  const s = v.slice(0, 100).normalize('NFKC').replace(/,/g, '')
-  const m = /\d+(?:\.\d+)?/.exec(s)
-  return m ? Number(m[0]) : null
-}
-
-function findOffer(product: Obj): { price: number | null; currency: string | null } {
-  const variants = list(product.hasVariant).filter(isObj)
-  const offers = [product, ...variants].flatMap((p) => list(p.offers)).filter(isObj)
-  for (const offer of offers) {
-    const specs = list(offer.priceSpecification).filter(isObj)
-    for (const o of [offer, ...specs]) {
-      const price = parsePrice(o.price ?? o.lowPrice)
-      if (price !== null) {
-        return { price, currency: clean(o.priceCurrency ?? offer.priceCurrency, 3) }
-      }
-    }
-    // AggregateOffer の中に個別の offers がある形
-    for (const o of list(offer.offers).filter(isObj)) {
-      const price = parsePrice(o.price)
-      if (price !== null) return { price, currency: clean(o.priceCurrency, 3) }
-    }
-  }
-  return { price: null, currency: null }
-}
-
 /** 文字列・オブジェクト・配列のどの形でも、最初の値を返す */
 function firstText(v: unknown, keys: string[]): string | null {
   for (const x of list(v)) {
@@ -217,11 +186,6 @@ export function extractProduct(html: string, pageUrl: string): Product {
 
   const site_name = clean(meta('og:site_name', 'application-name'), 100)
   const pageTitle = clean(meta('og:title')) ?? clean(meta('twitter:title')) ?? clean(title)
-  const offer = findOffer(product)
-  if (offer.price === null) {
-    offer.price = parsePrice(meta('product:price:amount', 'og:price:amount'))
-    offer.currency = clean(meta('product:price:currency', 'og:price:currency'), 3)
-  }
   const images = [
     firstText(product.image, ['url', 'contentUrl', '@id']),
     meta('og:image:secure_url', 'og:image', 'og:image:url'),
@@ -233,8 +197,6 @@ export function extractProduct(html: string, pageUrl: string): Product {
       clean(firstText(product.brand, ['name', '@value']), 100) ??
       clean(meta('product:brand', 'og:brand'), 100),
     image_url: images.map((v) => imageUrl(v, pageUrl)).find(Boolean) ?? null,
-    price: offer.price,
-    currency: offer.currency?.toUpperCase() ?? null,
     site_name,
   }
 }

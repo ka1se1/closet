@@ -60,6 +60,25 @@ it('スナップショット: 壊れたもの・古い形のもの・別の人�
   }
 })
 
+it('スナップショット: 前の版が残した購入情報は取り除き、ほかの項目はそのまま使う', async () => {
+  const { items } = await demoRepo.load()
+  const data = { ...dataOf('u1'), items }
+  const old = {
+    ...data,
+    items: items.map((i) => ({
+      ...i, purchase_price: 15400, purchase_date: '2026-01-02', purchase_place: '古い店', resale_estimate: 3000,
+    })),
+  }
+  localStorage.setItem('closet:snapshot:u1', JSON.stringify({ version: 1, savedAt: 1, data: old }))
+  const loaded = loadSnapshot('u1')!
+  expect(loaded).toEqual({ savedAt: 1, data })
+  expect(loaded.data.items.flatMap(Object.keys).filter((key) => /^(purchase|resale)_/.test(key))).toEqual([])
+
+  // 読んだものを保存し直しても、戻ってこない
+  saveSnapshot('u1', loaded.data, 2)
+  expect(localStorage.getItem('closet:snapshot:u1')).not.toMatch(/purchase_|resale_|古い店/)
+})
+
 it('スナップショット: 容量不足で保存できなくても、例外にしない', () => {
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     throw new DOMException('full', 'QuotaExceededError')

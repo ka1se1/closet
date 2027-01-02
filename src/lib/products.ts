@@ -1,5 +1,5 @@
-import { formatPrice, safeHttpUrl } from './format'
-import { functionMessage, priceInYen } from './importUrl'
+import { safeHttpUrl } from './format'
+import { functionMessage } from './importUrl'
 import type { RecognitionResult } from './recognize'
 import type { ImportedProduct } from './types'
 
@@ -8,8 +8,6 @@ export type ProductCandidate = {
   title: string
   url: string
   shop: string | null
-  /** 円。検索結果の抜粋から読んだ値なので、表示だけに使い、フォームには入れない */
-  price: number | null
   /** 検索で見つかった画像。商品ページから写真を読み取れないときに使う */
   image_url: string | null
 }
@@ -43,9 +41,8 @@ export function parseProducts(body: unknown): FoundProducts | null {
     const title = text(c?.title)
     const url = safeHttpUrl(text(c?.url))
     if (!title || !url || found.has(url)) continue
-    const price = typeof c?.price === 'number' && c.price > 0 ? Math.round(c.price) : null
     const image_url = safeHttpUrl(text(c?.image_url))
-    found.set(url, { title, url, shop: text(c?.shop), price, image_url })
+    found.set(url, { title, url, shop: text(c?.shop), image_url })
   }
   return {
     candidates: [...found.values()].slice(0, 5),
@@ -70,24 +67,18 @@ export async function productsErrorMessage(e: unknown): Promise<string> {
 
 /** 候補の表示内容。商品ページを読み取れていれば、そちらを優先する */
 export function describeCandidate(c: ProductCandidate, product: ImportedProduct | null) {
-  const price = product && priceInYen(product)
   return {
     title: product?.name ?? c.title,
     shop: product?.site_name ?? c.shop ?? new URL(c.url).hostname.replace(/^www\./, ''),
-    price:
-      formatPrice(price) ?? (c.price === null ? null : `${formatPrice(c.price)}（検索時の情報）`),
     image: safeHttpUrl(product?.image_url ?? null) ?? c.image_url,
   }
 }
 
 /**
  * 選んだ候補からフォームに入れる内容。商品ページを読み取れていればそれを使い、足りない写真だけを
- * 検索時のもので補う。読み取れなければ検索時の情報を使うが、価格は今の価格とは限らないので入れない
+ * 検索時のもので補う。読み取れなければ検索時の情報を使う
  */
 export function toPickedProduct(c: ProductCandidate, product: ImportedProduct | null): ImportedProduct {
   if (product) return { ...product, image_url: safeHttpUrl(product.image_url) ?? c.image_url }
-  return {
-    url: c.url, name: c.title, brand: null, image_url: c.image_url,
-    price: null, currency: null, site_name: c.shop,
-  }
+  return { url: c.url, name: c.title, brand: null, image_url: c.image_url, site_name: c.shop }
 }

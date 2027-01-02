@@ -29,8 +29,6 @@ export type Candidate = {
   url: string
   /** 名前を知っている店だけ。ほかは null（画面ではドメインを出す） */
   shop: string | null
-  /** 円。検索結果の抜粋から読んだ値なので、今の価格とは限らない */
-  price: number | null
   /** 検索サービスがページから見つけた画像。商品の写真とは限らない */
   image_url: string | null
 }
@@ -184,27 +182,6 @@ function shopName({ hostname }: URL): string | null {
   return SHOPS.find(([host]) => hostname === host || hostname.endsWith(`.${host}`))?.[1] ?? null
 }
 
-/**
- * 抜粋から価格を読む。書かれている金額が1つだけで、「価格」か「税込」が添えてあるときに限る。
- * 送料・値引き・ほかの商品の金額と取り違えるくらいなら、null にする
- */
-export function readPrice(content: unknown): number | null {
-  if (typeof content !== 'string') return null
-  const text = content.normalize('NFKC') // 全角の数字と記号を半角にそろえる
-  const amounts = new Set<number>()
-  let labeled = false
-  for (const m of text.matchAll(/(?<![\d,.万千])(?:¥\s*(\d[\d,]*)(?![\d,.万千])|(\d[\d,]*)\s*円)/g)) {
-    const before = text.slice(Math.max(0, m.index - 12), m.index)
-    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 12)
-    amounts.add(Number((m[1] ?? m[2]).replaceAll(',', '')))
-    if (/送料|(?:参考|通常|小売|元の?)価格[^\d]*$|CN$/.test(before)) return null
-    if (/^\s*(?:\(?税込み?\)?)?\s*(?:以上|以下|未満|~|〜|から|OFF|オフ|引|割|分|相当)/i.test(after)) return null
-    if (/(?:価格|税込み?)[\s:)]*$/.test(before) || /^\s*\(?税込/.test(after)) labeled = true
-  }
-  const [price] = amounts
-  return labeled && amounts.size === 1 && price > 0 && price < 1e8 ? price : null
-}
-
 /** 商品の写真ではない画像（ロゴ・アイコン・読み込み中の仮の画像など）に使われる言葉 */
 const NOT_PHOTO =
   /logo|icon(?!ic)|sprite|placeholder|spacer|blank(?!et)|loading|dummy|no[-_]?(?:image|img|photo)|now[-_]?printing|coming[-_]?soon|\.(?:svg|ico)$/i
@@ -278,7 +255,6 @@ export function readResults(body: unknown): { found: number; candidates: Candida
       title,
       url: url.href,
       shop: shopName(url),
-      price: readPrice(r.content),
       image_url: pickImage(r.images, url),
     })
     if (out.size === MAX.candidates) break

@@ -77,7 +77,7 @@ export function ProductFinder({
       setPicked(null)
       setSuggestions(found.suggestions)
       setRows(found.candidates.map((candidate) => ({ candidate, product: null, error: null })))
-      // 写真と価格は、表示を待たせずに後から補う。控えがあれば、それを使う
+      // 写真と正式な名前は、表示を待たせずに後から補う。控えがあれば、それを使う
       for (const { url } of found.candidates) {
         loadPage(url).then(
           (product) =>
@@ -141,7 +141,7 @@ export function ProductFinder({
           <ul className="candidates">
             {rows.map(({ candidate, product, error }) => {
               const { url } = candidate
-              const { title, shop, price, image } = describeCandidate(candidate, product)
+              const { title, shop, image } = describeCandidate(candidate, product)
               return (
                 <li key={url}>
                   <button
@@ -155,10 +155,7 @@ export function ProductFinder({
                     <Thumbnail url={image} />
                     <span className="candidate-text">
                       <span className="candidate-title">{title}</span>
-                      <span className="recognition-note">
-                        {shop}
-                        {price && `・${price}`}
-                      </span>
+                      <span className="recognition-note">{shop}</span>
                       {picked === url && <span className="candidate-picked">取り込みました</span>}
                       {!product && (
                         <span className="recognition-note">

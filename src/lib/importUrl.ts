@@ -31,14 +31,6 @@ export function parseImported(body: unknown): ImportedProduct | null {
     name: text(p.name),
     brand: text(p.brand),
     image_url: text(p.image_url),
-    price: typeof p.price === 'number' && p.price >= 0 ? p.price : null,
-    currency: text(p.currency),
     site_name: text(p.site_name),
   }
-}
-
-/** フォームの「購入価格（円）」に入れられる値。円以外の価格は入れない */
-export function priceInYen(p: ImportedProduct): number | null {
-  if (p.price === null || (p.currency !== null && p.currency !== 'JPY')) return null
-  return Math.round(p.price)
 }

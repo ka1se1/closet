@@ -71,16 +71,11 @@ export const SORTS = [
   ['worn-least', '着用回数が少ない順'],
   ['stale', '最後に着た日が古い順'],
   ['recent', '最後に着た日が新しい順'],
-  ['price-high', '価格が高い順'],
-  ['price-low', '価格が安い順'],
   ['name', '名前順'],
 ] as const satisfies [string, string][]
 export type SortKey = (typeof SORTS)[number][0]
 
-type Sortable = Pick<
-  ClosetItem,
-  'name' | 'created_at' | 'wear_count' | 'last_worn_at' | 'purchase_price'
->
+type Sortable = Pick<ClosetItem, 'name' | 'created_at' | 'wear_count' | 'last_worn_at'>
 
 /** 値のないものは、向きによらず最後に置く */
 function nullsLast<V>(a: V | null, b: V | null, compare: (a: V, b: V) => number): number {
@@ -88,7 +83,6 @@ function nullsLast<V>(a: V | null, b: V | null, compare: (a: V, b: V) => number)
   return compare(a, b)
 }
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
-const byNumber = (a: number, b: number) => a - b
 
 const COMPARE: Record<SortKey, (a: Sortable, b: Sortable) => number> = {
   newest: (a, b) => nullsLast(a.created_at, b.created_at, (x, y) => byText(y, x)),
@@ -97,14 +91,12 @@ const COMPARE: Record<SortKey, (a: Sortable, b: Sortable) => number> = {
   // 一度も着ていない服は「いちばん長く着ていない」とみなして先頭に置く
   stale: (a, b) => byText(a.last_worn_at ?? '', b.last_worn_at ?? ''),
   recent: (a, b) => nullsLast(a.last_worn_at, b.last_worn_at, (x, y) => byText(y, x)),
-  'price-high': (a, b) => nullsLast(a.purchase_price, b.purchase_price, (x, y) => y - x),
-  'price-low': (a, b) => nullsLast(a.purchase_price, b.purchase_price, byNumber),
   name: (a, b) => nullsLast(a.name || null, b.name || null, (x, y) => x.localeCompare(y, 'ja')),
 }
 
-/** 同順位は元の並びを保つ */
+/** 同順位は元の並びを保つ。なくした並び順（以前の価格順など）が渡されたら、既定の順にする */
 export function sortItems<T extends Sortable>(items: T[], key: SortKey): T[] {
-  return [...items].sort(COMPARE[key])
+  return [...items].sort(COMPARE[key] ?? COMPARE[EMPTY_FILTER.sort])
 }
 
 export const EMPTY_FILTER: ClosetFilter = {

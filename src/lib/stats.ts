@@ -1,5 +1,5 @@
 import { resolveColor } from './colors'
-import { costPerWear, daysSince } from './format'
+import { daysSince } from './format'
 import type { ClosetItem } from './types'
 
 export type Dormant = {
@@ -19,19 +19,6 @@ export function dormantItems(items: ClosetItem[], threshold: number, now = new D
       return days !== null && days >= threshold ? [{ item, days, neverWorn }] : []
     })
     .sort((a, b) => b.days - a.days)
-}
-
-export function costRanking(items: ClosetItem[]) {
-  const ranked: { item: ClosetItem; cost: number }[] = []
-  let noPrice = 0
-  let notWorn = 0
-  for (const item of items) {
-    const cost = costPerWear(item.purchase_price, item.wear_count)
-    if (cost !== null) ranked.push({ item, cost })
-    else if (item.purchase_price === null) noPrice++
-    else notWorn++
-  }
-  return { ranked: ranked.sort((a, b) => b.cost - a.cost), noPrice, notWorn }
 }
 
 export type Share = { key: string; count: number; ratio: number; worn: number }

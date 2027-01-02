@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { decodeHtml, extractProduct, parsePrice } from './extract.ts'
+import { decodeHtml, extractProduct } from './extract.ts'
 import { checkAddresses, checkUrl, isPublicIp } from './guard.ts'
 import { handle, LIMITS, type Deps } from './handler.ts'
 
@@ -7,7 +7,7 @@ const PAGE = 'https://shop.example.jp/items/1'
 const ld = (v: unknown) => `<script type="application/ld+json">${JSON.stringify(v)}</script>`
 
 describe('extractProduct', () => {
-  it('JSON-LD の Product を優先する', () => {
+  it('JSON-LD の Product を優先する。価格は読み取らない', () => {
     const html = `<html><head><title>別の題</title>
       <meta property="og:title" content="OGの題"><meta property="og:site_name" content="SHOP">
       ${ld({
@@ -27,27 +27,20 @@ describe('extractProduct', () => {
       name: 'オックスフォード&シャツ',
       brand: 'ACME',
       image_url: 'https://shop.example.jp/img/1.jpg',
-      price: 15400,
-      currency: 'JPY',
       site_name: 'SHOP',
     })
   })
-  it('価格の書き方の違いと ProductGroup に対応する', () => {
-    const price = (offers: unknown) => extractProduct(ld({ '@type': 'Product', offers }), PAGE).price
-    expect(price({ '@type': 'AggregateOffer', lowPrice: 1000, highPrice: 2000 })).toBe(1000)
-    expect(price({ priceSpecification: [{ price: 300 }] })).toBe(300)
-    expect(price({ '@type': 'AggregateOffer', offers: [{ price: '50' }] })).toBe(50)
-    const group = { '@type': 'http://schema.org/ProductGroup', name: 'G', hasVariant: [{ offers: { price: 9 } }] }
-    expect(extractProduct(ld(group), PAGE)).toMatchObject({ name: 'G', price: 9 })
-    expect(parsePrice('¥１５,４００（税込）')).toBe(15400)
-    expect(parsePrice('お問い合わせ')).toBeNull()
+  it('Product がなければ ProductGroup から読む', () => {
+    const group = { '@type': 'http://schema.org/ProductGroup', name: 'G', brand: 'ACME', hasVariant: [{ name: 'V' }] }
+    expect(extractProduct(ld(group), PAGE)).toMatchObject({ name: 'G', brand: 'ACME' })
+    expect(extractProduct(ld([group, { '@type': 'Product', name: 'P' }]), PAGE).name).toBe('P')
   })
   it('OG・twitter・title の順に補い、題からサイト名を外す', () => {
     const og = `<meta content='パンツ "黒" > 新作 | SHOP' property='og:title'>
       <meta property=og:site_name content=SHOP><meta property="og:image" content="http://i.jp/a.jpg?x=1&amp;y=2">
       <meta property="product:price:amount" content="1980"><meta property="product:price:currency" content="JPY">`
-    expect(extractProduct(og, PAGE)).toMatchObject({
-      name: 'パンツ "黒" > 新作', image_url: 'https://i.jp/a.jpg?x=1&y=2', price: 1980, currency: 'JPY',
+    expect(extractProduct(og, PAGE)).toEqual({
+      name: 'パンツ "黒" > 新作', brand: null, image_url: 'https://i.jp/a.jpg?x=1&y=2', site_name: 'SHOP',
     })
     const tw = '<title>t</title><meta name="twitter:title" content="TW"><meta name="twitter:image" content="/t.png">'
     expect(extractProduct(tw, PAGE)).toMatchObject({ name: 'TW', image_url: 'https://shop.example.jp/t.png' })

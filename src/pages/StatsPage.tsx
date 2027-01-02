@@ -1,9 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { ItemImage } from '../components/ItemImage'
 import { ColorDot } from '../components/parts'
-import { formatPrice } from '../lib/format'
 import { categoryLabel } from '../lib/labels'
-import { categoryShares, colorShares, costRanking, dormantItems, type Share } from '../lib/stats'
+import { categoryShares, colorShares, dormantItems, type Share } from '../lib/stats'
 import type { ClosetItem } from '../lib/types'
 import { useHref, useStore } from '../store'
 import { LogHeader } from './LogPage'
@@ -15,11 +14,6 @@ export function StatsPage() {
   const { items } = useStore().data
   const [threshold, setThreshold] = useState(90)
   const dormant = dormantItems(items, threshold)
-  const { ranked, noPrice, notWorn } = costRanking(items)
-  const excluded = [
-    noPrice > 0 && `価格が未登録の${noPrice}点`,
-    notWorn > 0 && `まだ着ていない${notWorn}点`,
-  ].filter(Boolean)
 
   return (
     <div className="log">
@@ -49,20 +43,6 @@ export function StatsPage() {
             note: neverWorn ? '登録してから一度も着ていません' : null,
           }))}
         />
-      </section>
-
-      <section className="stat">
-        <h2>1回あたりのコスト</h2>
-        <p className="hint">購入価格 ÷ 着用回数。高い順</p>
-        <Ranking
-          empty="計算できる服がまだありません。"
-          rows={ranked.map(({ item, cost }) => ({
-            item,
-            value: formatPrice(cost)!,
-            note: `${formatPrice(item.purchase_price)} ÷ ${item.wear_count}回`,
-          }))}
-        />
-        {excluded.length > 0 && <p className="hint">{excluded.join('と、')}は除いています。</p>}
       </section>
 
       <section className="stat">

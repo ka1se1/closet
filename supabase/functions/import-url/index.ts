@@ -1,4 +1,4 @@
-// Edge Function import-url: 商品ページのURLから、名前・ブランド・画像・価格を読み取る。
+// Edge Function import-url: 商品ページのURLから、名前・ブランド・画像・サイト名を読み取る。
 // { image_url } を渡すと、その画像そのものを返す。
 //
 // verify_jwt は既定（有効）のまま使う。ただしその検査は API キーだけでも通るため、

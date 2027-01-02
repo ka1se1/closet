@@ -13,7 +13,7 @@ import type {
 import { mergeLogs, recount, type WearBase } from './wear'
 
 // アイテム名・カテゴリ・色はデザインモックに合わせた実物の名前。
-// 着用回数・最終着用日・価格・スコアなどの数値は、モック用の仮の値。
+// 着用回数・最終着用日・スコアなどの数値は、モック用の仮の値。
 
 const USER = 'demo'
 
@@ -45,9 +45,6 @@ function item(
     image_url: null,
     image_path: null,
     original_url: null,
-    purchase_price: null,
-    purchase_date: null,
-    purchase_place: null,
     last_worn_at: null,
     favorite: false,
     created_at: '2026-12-01T00:00:00Z',
@@ -76,8 +73,6 @@ const sampleProducts = [
     name: 'サンバ OG グレー（見本）',
     brand: 'adidas',
     image_url: SAMPLE_SITE_IMAGE,
-    price: 15400,
-    currency: 'JPY',
     site_name: '見本ストアA',
   },
   {
@@ -85,8 +80,6 @@ const sampleProducts = [
     name: 'サンバ OG スエード（見本）',
     brand: 'adidas',
     image_url: SAMPLE_SITE_IMAGE,
-    price: 14300,
-    currency: 'JPY',
     site_name: '見本ストアB',
   },
 ]
@@ -96,7 +89,6 @@ const items: ClosetItem[] = [
     favorite: true,
     season: ['spring', 'autumn', 'winter'],
     formality: 3,
-    purchase_price: 7900,
     created_at: '2026-06-01T00:00:00Z',
   }),
   item(SAMBA, 'サンバOG', 'shoes', ['グレー'], 12, {
@@ -106,7 +98,6 @@ const items: ClosetItem[] = [
     season: ['spring', 'summer', 'autumn', 'winter'],
     formality: 2,
     last_worn_at: '2026-12-30',
-    purchase_price: 15400,
     image_path: 'demo/samba.jpg', // 実体はない。デモではシルエットを表示する
     image_url: SAMPLE_SITE_IMAGE,
   }),
@@ -115,12 +106,10 @@ const items: ClosetItem[] = [
     season: ['winter'],
     formality: 4,
     last_worn_at: '2026-12-28',
-    purchase_price: 32000,
   }),
   item(PANTS, 'ネイビーテーパードパンツ', 'bottoms', ['ネイビー'], 6, {
     formality: 3,
     last_worn_at: '2026-12-31',
-    purchase_price: 5990,
   }),
   item(PSG, 'PSG ジョーダン アンセムジャケット', 'outer', ['黒', '白'], 5, {
     last_worn_at: '2026-12-27',
@@ -130,7 +119,6 @@ const items: ClosetItem[] = [
     material: 'レザー',
     formality: 3,
     last_worn_at: '2026-08-20',
-    purchase_price: 9800,
     created_at: '2026-04-10T00:00:00Z',
   }),
   item('demo-8', 'カルバンクライン ボンバージャケット', 'outer', ['黒', '白'], 1, {
@@ -381,11 +369,10 @@ export function createDemoRepo(): Repo {
     },
     // 検索はしない。Search Suggestions も、Google検索を使うときだけのものなので空
     findProducts: async () => ({
-      candidates: sampleProducts.map(({ url, name, site_name, price, image_url }) => ({
+      candidates: sampleProducts.map(({ url, name, site_name, image_url }) => ({
         url,
         title: name,
         shop: site_name,
-        price,
         image_url,
       })),
       suggestions: [],

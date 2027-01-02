@@ -26,7 +26,7 @@ const LENS_KEEP_MS = 7 * 86400000
 
 // embedding(1536次元) を毎回取らないよう、列を明示する
 const ITEM_SELECT =
-  'id,user_id,name,brand_id,category,colors,pattern,material,season,size,formality,temp_min,temp_max,image_url,image_path,original_url,purchase_price,purchase_date,purchase_place,wear_count,last_worn_at,favorite,created_at,brands(name),item_tags(tag,source)'
+  'id,user_id,name,brand_id,category,colors,pattern,material,season,size,formality,temp_min,temp_max,image_url,image_path,original_url,wear_count,last_worn_at,favorite,created_at,brands(name),item_tags(tag,source)'
 
 const OUTFIT_SELECT = '*,outfit_items(item_id,role)'
 

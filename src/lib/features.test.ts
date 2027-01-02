@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDemoRepo } from './demo'
-import { activeFilterCount, EMPTY_FILTER, filterItems, filterOptions, sortItems, UNSET, type SortKey } from './filter'
+import { activeFilterCount, EMPTY_FILTER, filterItems, filterOptions, sortItems, SORTS, UNSET, type SortKey } from './filter'
 import { dateKey, daysSince } from './format'
-import { parseImported, priceInYen } from './importUrl'
+import { parseImported } from './importUrl'
 import { seasonKeys } from './labels'
 import { suggestOutfits, tempRange } from './recommendation'
 import { parseHash } from './router'
-import { categoryShares, colorShares, costRanking, dormantItems } from './stats'
+import { categoryShares, colorShares, dormantItems } from './stats'
 import type { ClosetItem, WearLog } from './types'
 import { compareLogs, groupLogs, mergeLogs, outfitWear, recount } from './wear'
 import { fetchWeather, parseForecast, TOKYO, weatherLabel, type Weather } from './weather'
@@ -33,9 +33,6 @@ const item = (id: string, category: string, extra: Partial<ClosetItem> = {}): Cl
   image_url: null,
   image_path: null,
   original_url: null,
-  purchase_price: null,
-  purchase_date: null,
-  purchase_place: null,
   last_worn_at: null,
   favorite: false,
   created_at: '2026-01-01T00:00:00Z',
@@ -54,13 +51,13 @@ describe('絞り込みと並べ替え', () => {
   const items = [
     item('a', 'tops', {
       colors: ['navy'], season: ['冬', 'fall'], brand_name: 'X', favorite: true,
-      wear_count: 3, last_worn_at: '2026-12-01', purchase_price: 100, created_at: '2026-01-02',
+      wear_count: 3, last_worn_at: '2026-12-01', created_at: '2026-01-02',
     }),
     item('b', 'tops', {
       colors: ['白', 'ネイビー'], season: ['winter'], wear_count: 9, last_worn_at: '2026-12-20',
       created_at: '2026-01-03',
     }),
-    item('c', 'shoes', { colors: ['white'], brand_name: 'X', purchase_price: 900, created_at: null }),
+    item('c', 'shoes', { colors: ['white'], brand_name: 'X', created_at: null }),
   ]
   const by = (f: Partial<typeof EMPTY_FILTER>) => ids(filterItems(items, { ...EMPTY_FILTER, ...f }))
   const sorted = (key: SortKey) => ids(sortItems(items, key))
@@ -89,9 +86,14 @@ describe('絞り込みと並べ替え', () => {
     expect(sorted('worn-least')).toBe('cab')
     expect(sorted('stale')).toBe('cab')
     expect(sorted('recent')).toBe('bac')
-    expect(sorted('price-high')).toBe('cab')
-    expect(sorted('price-low')).toBe('acb')
+    expect(sorted('name')).toBe('abc')
     expect(ids(items)).toBe('abc') // 元の配列は変えない
+  })
+  it('なくした価格順が渡されたら、既定の新しい順にする', () => {
+    expect(SORTS.map(([key]) => key).filter((key) => key.startsWith('price'))).toEqual([])
+    for (const key of ['price-high', 'price-low'] as string[]) {
+      expect(sorted(key as SortKey), key).toBe(sorted('newest'))
+    }
   })
   it('選択肢は持っている色とブランドだけ', () => {
     const { colors, brands } = filterOptions(items)
@@ -172,10 +174,10 @@ describe('着用記録', () => {
 
 describe('統計', () => {
   const items = [
-    item('a', 'tops', { colors: ['白', 'white', '黒'], last_worn_at: '2026-10-01', wear_count: 2, purchase_price: 3000 }),
-    item('b', 'tops', { colors: ['白'], purchase_price: 5000 }),
+    item('a', 'tops', { colors: ['白', 'white', '黒'], last_worn_at: '2026-10-01', wear_count: 2 }),
+    item('b', 'tops', { colors: ['白'] }),
     item('c', 'shoes', { last_worn_at: '2027-01-14', wear_count: 10 }),
-    item('d', 'shoes', { created_at: '2027-01-10T00:00:00Z', purchase_price: 0, wear_count: 1, last_worn_at: '2027-01-14' }),
+    item('d', 'shoes', { created_at: '2027-01-10T00:00:00Z', wear_count: 1, last_worn_at: '2027-01-14' }),
     item('e', 'shoes', { created_at: '2027-01-10T00:00:00Z' }),
     item('f', 'shoes', { wear_count: 3 }),
   ]
@@ -183,11 +185,6 @@ describe('統計', () => {
     const d = dormantItems(items, 90, NOW)
     expect(d.map((x) => [x.item.id, x.neverWorn])).toEqual([['b', true], ['a', false]])
     expect(d[1].days).toBe(106)
-  })
-  it('1回あたりコストは高い順で、計算できない服を理由別に数える', () => {
-    const { ranked, noPrice, notWorn } = costRanking(items)
-    expect(ranked.map((r) => [r.item.id, r.cost])).toEqual([['a', 1500], ['d', 0]])
-    expect([noPrice, notWorn]).toEqual([3, 1])
   })
   it('カテゴリと色の偏り', () => {
     expect(categoryShares(items)[0]).toEqual({ key: 'shoes', count: 4, ratio: 4 / 6, worn: 14 })
@@ -352,11 +349,11 @@ describe('画面のアドレスと取り込み結果', () => {
     expect(parseHash('#/log/stats').page).toBe('stats')
     expect(parseHash('#/log/other').page).toBe('notfound')
   })
-  it('取り込み結果の形を確かめ、円以外の価格は使わない', () => {
+  it('取り込み結果の形を確かめ、以前の Edge Function が返す価格は受け取らない', () => {
     expect(parseImported({ product: { name: 'x' } })).toBeNull()
-    const p = parseImported({ product: { url: 'https://a.jp/', name: ' x ', price: 100.4, currency: 'JPY', brand: 1 } })!
-    expect(p).toMatchObject({ name: 'x', brand: null })
-    expect(priceInYen(p)).toBe(100)
-    expect(priceInYen({ ...p, currency: 'USD' })).toBeNull()
+    const product = { url: 'https://a.jp/', name: ' x ', brand: 1 }
+    const expected = { url: 'https://a.jp/', name: 'x', brand: null, image_url: null, site_name: null }
+    expect(parseImported({ product })).toEqual(expected)
+    expect(parseImported({ product: { ...product, price: 100.4, currency: 'JPY' } })).toEqual(expected)
   })
 })

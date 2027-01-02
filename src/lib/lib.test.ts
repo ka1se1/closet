@@ -3,7 +3,7 @@ import { garmentTone, parseColors, resolveColor } from './colors'
 import { demoRepo } from './demo'
 import { errorMessage } from './errors'
 import { filterItems } from './filter'
-import { costPerWear, formatDate, formatLongDate, formatTempRange, safeHttpUrl } from './format'
+import { formatDate, formatLongDate, formatTempRange, safeHttpUrl } from './format'
 import { fitWithin } from './image'
 import { categoryList } from './labels'
 import { parsePayload } from './recommendation'
@@ -105,12 +105,10 @@ describe('format ほか', () => {
     expect(errorMessage({ code: 'invalid_credentials', message: 'x' })).toContain('違います')
     expect(errorMessage(new TypeError('Failed to fetch'))).toContain('通信できませんでした')
   })
-  it('曜日つきの日付と1回あたりの金額', () => {
+  it('曜日つきの日付', () => {
     const now = new Date(2027, 0, 1)
     expect(formatLongDate('2027-01-01', now)).toBe('1月1日 金曜日')
     expect(formatLongDate('2026-12-30', now)).toBe('2026年12月30日 水曜日')
-    expect(costPerWear(15400, 12)).toBe(1283)
-    expect(costPerWear(15400, 0)).toBeNull()
   })
   it('デモのコーデと提案は、すべてクローゼットのアイテムからできている', async () => {
     const { items, outfits, recommendations } = await demoRepo.load()
