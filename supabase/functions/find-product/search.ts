@@ -1,4 +1,4 @@
-// 検索に使う手がかりの検査、検索語の組み立て、検索結果からの候補の取り出し。
+// 検索に使う手がかりの検査、検索語の組み立て、検索結果からの候補の取り出しと順位付け。
 
 export const MAX = {
   name: 80,
@@ -6,9 +6,13 @@ export const MAX = {
   keyword: 60,
   colors: 5,
   tags: 8,
-  keywords: 4,
+  keywords: 6,
   title: 120,
   url: 2000,
+  /** 検索の回数。増やすと、その分だけ Tavily のクレジットを使う */
+  queries: 3,
+  /** 写真と見比べる候補 */
+  compared: 8,
   candidates: 5,
 }
 
@@ -24,7 +28,8 @@ export type ProductQuery = {
   search_keywords: string[]
 }
 
-export type Candidate = {
+/** 検索で見つかった、商品ページらしいもの */
+export type Found = {
   title: string
   url: string
   /** 名前を知っている店だけ。ほかは null（画面ではドメインを出す） */
@@ -32,6 +37,9 @@ export type Candidate = {
   /** 検索サービスがページから見つけた画像。商品の写真とは限らない */
   image_url: string | null
 }
+
+/** 画面に返す候補。similarity は元の写真とどれだけ似ているか（0〜1）で、見比べていなければ null */
+export type Candidate = Found & { similarity: number | null }
 
 const record = (v: unknown): Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
@@ -74,20 +82,57 @@ export function parseQuery(body: unknown): ProductQuery | null {
   return valid && (query.name || query.search_keywords.length > 0) ? query : null
 }
 
-/**
- * 検索語。ブランド・名前・1つめの検索語をつなぎ、同じ語は1回にする。
- * 素材や柄まで足すと絞りすぎるので、色だけを、検索語がないときに補う。
- * 「通販」は、紹介記事より日本の商品ページを出やすくするため
- */
-export function buildSearchText(query: ProductQuery): string {
+/** 大文字・小文字と全角・半角の違いをなくす */
+const fold = (s: string) => s.normalize('NFKC').toLowerCase()
+
+/** 紹介記事より日本の商品ページを出やすくするために足す語 */
+const SHOPPING = '通販'
+
+const CATEGORY_LABEL = new Map([
+  ['tops', 'トップス'],
+  ['outer', 'アウター'],
+  ['bottoms', 'ボトムス'],
+  ['shoes', 'シューズ'],
+  ['onepiece', 'ワンピース'],
+  ['accessory', '小物'],
+])
+
+/** 空白で語に分け、同じ語は1回にする。キーは比べるための形、値は元の書き方 */
+function uniqueWords(parts: (string | null | undefined)[]): Map<string, string> {
   const words = new Map<string, string>()
-  for (const part of [query.brand, query.name, query.search_keywords[0] ?? query.colors[0], '通販']) {
-    for (const word of part?.split(/\s+/).filter(Boolean) ?? []) {
-      const key = word.normalize('NFKC').toLowerCase()
-      if (!words.has(key)) words.set(key, word)
-    }
+  for (const word of parts.flatMap((p) => p?.split(/\s+/).filter(Boolean) ?? [])) {
+    if (!words.has(fold(word))) words.set(fold(word), word)
   }
-  return [...words.values()].join(' ')
+  return words
+}
+
+/**
+ * 検索語を、的を絞ったものから順に最大3件作る。1つの言い回しでは見つからない商品を拾うため、
+ * 切り口を変える。使う語が同じものは1件にまとめ、手がかりが乏しければ件数を減らす
+ */
+export function buildSearchTexts(query: ProductQuery): string[] {
+  const { brand, name, category, colors, tags, search_keywords: keywords } = query
+  // 素材や柄まで足すと絞りすぎるので、色だけを、検索語がないときに補う
+  const texts = [uniqueWords([brand, name, keywords[0] ?? colors[0], SHOPPING])]
+
+  // 1件目とは違う書き方のページに当てるため、残りの検索語から日本語を含まないものを優先する
+  const rest = keywords.slice(1)
+  texts.push(uniqueWords([rest.find((k) => !/[\p{sc=Hira}\p{sc=Kana}\p{sc=Han}]/u.test(k)) ?? rest[0]]))
+
+  // 色とカテゴリだけでは広すぎるので、ブランドか、形の特徴があるときだけ使う
+  const label = CATEGORY_LABEL.get(category ?? '')
+  const feature = brand ?? tags[0]
+  if (label && feature && colors[0]) {
+    texts.push(uniqueWords([brand, colors[0], brand ? null : feature, label, SHOPPING]))
+  }
+
+  const out = new Map<string, string>()
+  for (const words of texts) {
+    // 語の順と「通販」の有無だけの違いは、同じ検索とみなす
+    const key = [...words.keys()].filter((w) => w !== SHOPPING).sort().join(' ')
+    if (words.size > 0 && !out.has(key)) out.set(key, [...words.values()].join(' '))
+  }
+  return [...out.values()].slice(0, MAX.queries)
 }
 
 // ------------------------------------------------------------- URLの選別
@@ -100,7 +145,10 @@ const EXCLUDED_HOSTS = [
   'wikipedia.org',
 ]
 const PRODUCT_SEGMENT = /^(?:products?|goods|items?|detail|dp)$/i
-const SEARCH_SEGMENT = /^(?:search|searches|blogs?|news|magazine|articles?)$/i
+const SEARCH_SEGMENT = /^(?:search|searches)$/i
+/** 記事の置き場所。商品の写真が載っていると見比べでも上位に来るので、「/products/」などがあっても通さない */
+const ARTICLE_SEGMENT =
+  /^(?:archives|blogs?|columns?|guides?|how-?to|articles?|news|magazines?|story|stories|journals?|media)$/i
 const LISTING_SEGMENT = /^(?:s|lists?|category|categories|collections?|ranking|brands?|tags?|features?)$/i
 const SEARCH_PARAM = /^(?:q|query|keywords?|search|search_?word)$/i
 /** 広告などの計測用。同じページが別のURLに見えるのを防ぐ */
@@ -128,7 +176,7 @@ export function productUrl(input: unknown): URL | null {
   const segments = url.pathname.split('/').filter(Boolean)
   const params = [...url.searchParams.keys()]
   if (segments.length === 0 && params.length === 0) return null // トップページ
-  if (segments.some((s) => SEARCH_SEGMENT.test(s))) return null
+  if (segments.some((s) => SEARCH_SEGMENT.test(s) || ARTICLE_SEGMENT.test(s))) return null
   // 「/products」で終わり、商品を指す引数もなければ一覧
   if (params.length === 0 && /^(?:products|goods|items)$/i.test(segments.at(-1) ?? '')) return null
   // 「/collections/x/products/y」や「/dp/x?keywords=…」は商品ページ
@@ -181,6 +229,21 @@ const SHOPS: [host: string, name: string][] = [
 function shopName({ hostname }: URL): string | null {
   return SHOPS.find(([host]) => hostname === host || hostname.endsWith(`.${host}`))?.[1] ?? null
 }
+
+/**
+ * 紹介記事の題名に使われる言い回し。fold した題名に使う。「ガイド」「まとめ」は商品の題名にも入るので、
+ * 「ガイドジャケット」「Guide Pants」「まとめ買い」のように、ほかの語へ続くものは記事とみなさない
+ */
+const ARTICLE_TITLE = new RegExp(
+  [
+    '売ってい?ない', 'どこで(?:買|売)', '買える(?:店|場所)', '再販情報', '在庫確認', '保存版',
+    '徹底(?:解説|比較|検証)', String.raw`\d\s*選(?![べ手択])`, 'まとめ(?!買|売|て)',
+    '(?:サイズ|購入|完全|選び方)ガイド', String.raw`ガイド(?!\s*[\p{sc=Kana}ー])`,
+    String.raw`\b(?:size|sizing|fit|buying|buyer's|style|ultimate|complete) guide\b`,
+    String.raw`\bguide\b(?!['’]|\s+(?!(?:to|for)\b)\p{L})`, String.raw`\bspecs\b`,
+  ].join('|'),
+  'u',
+)
 
 /** 商品の写真ではない画像（ロゴ・アイコン・読み込み中の仮の画像など）に使われる言葉 */
 const NOT_PHOTO =
@@ -243,21 +306,88 @@ export function pickImage(images: unknown, page: URL): string | null {
 }
 
 /** 検索結果の件数（ログ用）と、商品ページらしいものだけの候補。形が想定外なら null */
-export function readResults(body: unknown): { found: number; candidates: Candidate[] } | null {
+export function readResults(body: unknown): { found: number; candidates: Found[] } | null {
   const { results } = record(body)
   if (!Array.isArray(results)) return null
-  const out = new Map<string, Candidate>()
+  const out = new Map<string, Found>()
   for (const r of results.map(record)) {
     const url = productUrl(r.url)
     const title = clean(r.title, MAX.title)
     if (!url || !title || out.has(urlKey(url))) continue
+    const shop = shopName(url)
+    // 知っている店の商品名に、たまたま同じ言葉が入っていても落とさない
+    if (!shop && ARTICLE_TITLE.test(fold(title))) continue
     out.set(urlKey(url), {
       title,
       url: url.href,
-      shop: shopName(url),
+      shop,
       image_url: pickImage(r.images, url),
     })
-    if (out.size === MAX.candidates) break
   }
   return { found: results.length, candidates: [...out.values()] }
+}
+
+// ------------------------------------------------------------- 統合と順位付け
+
+/** 語が含まれるか。英数字だけの語は、ほかの単語の一部（yoghurt の og など）では合ったとみなさない */
+function includesWord(text: string, word: string): boolean {
+  if (!/^[\x21-\x7e]+$/.test(word)) return text.includes(word)
+  const escaped = word.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
+  return new RegExp(`(?<![a-z\\d])${escaped}(?![a-z\\d])`).test(text)
+}
+
+const withoutHyphen = (s: string) => s.replaceAll('-', '')
+
+/** 型番らしい語（JI2725、DD1391-100 など）か。「501」のような短い数は、ふつうの語として扱う */
+const isCode = (word: string) =>
+  /^[a-z\d-]+$/.test(word) && /\d/.test(word) && withoutHyphen(word).length >= 5
+
+/** 手がかりとの一致を点にする。写真と見比べる前の、おおまかな順位に使う */
+function textScore(title: string, query: ProductQuery): number {
+  const text = fold(title)
+  const brand = query.brand && fold(query.brand)
+  const words = [...uniqueWords([query.name, ...query.search_keywords]).keys()].filter(
+    (w) => w !== SHOPPING && w !== brand,
+  )
+  const codes = words.filter(isCode)
+  const others = words.filter((w) => !isCode(w))
+  const matched = others.filter((w) => includesWord(text, w)).length
+  return (
+    (brand && includesWord(text, brand) ? 3 : 0) +
+    // 型番が同じなら、ほぼ同じ商品。ハイフンの有無は店によって違う
+    (codes.some((c) => includesWord(withoutHyphen(text), withoutHyphen(c))) ? 4 : 0) +
+    // 検索語の数によって有利不利が出ないよう、割合にする
+    (others.length > 0 ? (matched / others.length) * 3 : 0)
+  )
+}
+
+/** 検索ごとの候補を1つにまとめ、手がかりに合いそうな順に並べる。同じページは1件にする */
+export function mergeResults(lists: Found[][], query: ProductQuery): Found[] {
+  const merged = new Map<string, { found: Found; hits: number; rank: number }>()
+  for (const list of lists) {
+    for (const [rank, found] of list.entries()) {
+      const key = urlKey(new URL(found.url))
+      const same = merged.get(key)
+      if (!same) {
+        merged.set(key, { found, hits: 1, rank })
+        continue
+      }
+      same.hits++
+      same.rank = Math.min(same.rank, rank)
+      // 画像は、どれかの検索で見つかっていれば使う
+      if (!same.found.image_url) same.found = { ...same.found, image_url: found.image_url }
+    }
+  }
+  return [...merged.values()]
+    .map(({ found, hits, rank }) => ({
+      found,
+      score:
+        textScore(found.title, query) +
+        (found.shop ? 1 : 0) +
+        (found.image_url ? 1.5 : 0) +
+        (hits - 1) +
+        1 / (rank + 1),
+    }))
+    .sort((a, b) => b.score - a.score) // 同点なら、先の検索で見つかったものが前
+    .map(({ found }) => found)
 }

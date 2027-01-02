@@ -6,13 +6,19 @@ import { ProductFinder } from './ProductFinder'
 /** AIの認識結果と、商品ページの候補・探すためのリンク */
 export function RecognitionSummary({
   result,
+  photo,
   rows,
   demo,
+  autoFind,
   onPickProduct,
 }: {
   result: RecognitionResult
+  /** 認識に使った写真 */
+  photo: File
   rows: FillRow[]
   demo: boolean
+  /** 続けて商品候補を探す */
+  autoFind: boolean
   onPickProduct: (url: string, product: ImportedProduct, pageRead: boolean) => void
 }) {
   const searches = buildSearchLinks(result.search_keywords)
@@ -23,7 +29,7 @@ export function RecognitionSummary({
       <p role="status">
         {demo && '実際にAIが認識したものではありません。'}
         {filled > 0
-          ? `${filled}項目を入れました。間違っていることもあるので、下の欄で確認してください。`
+          ? `${filled}項目を入れました。間違っていることもあるので、確認してください。名前などは下の欄で直せます。`
           : '新しく入れた項目はありません。入力済みの内容はそのままです。'}
       </p>
       {rows.length > 0 && (
@@ -46,11 +52,16 @@ export function RecognitionSummary({
           {result.tags.map((t) => t.tag).join('・')}
         </p>
       )}
-      {canFindProducts(result) && (
-        <>
-          <h3>商品ページを探す</h3>
-          <ProductFinder result={result} onPick={onPickProduct} />
-        </>
+      <h3>商品ページを探す</h3>
+      {canFindProducts(result) ? (
+        <ProductFinder
+          result={result}
+          photo={photo}
+          autoStart={autoFind}
+          onPick={onPickProduct}
+        />
+      ) : (
+        <p className="notice">写真から検索の手がかりを読み取れなかったため、商品候補は探していません。</p>
       )}
       {searches.length > 0 && (
         <>
@@ -76,7 +87,7 @@ export function RecognitionSummary({
             ))}
           </ul>
           <p className="hint">
-            見つけた商品ページのURLを下に貼って「読み取る」と、名前・ブランド・画像を取り込めます
+            見つけた商品ページのURLを上の「商品ページURL」に貼って「読み取る」と、名前・ブランド・画像を取り込めます
             {demo ? '（ログインすると使えます）。' : '。'}
             AIが入れたままの名前とブランドは、商品ページの内容に置き換わります。
           </p>

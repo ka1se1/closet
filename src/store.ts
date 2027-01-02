@@ -7,6 +7,7 @@ import type {
   Outfit,
   Profile,
   Repo,
+  Result,
   SaveItemInput,
   SaveOutfitInput,
   WearLog,
@@ -22,7 +23,10 @@ export type Store = {
   /** 失敗時は元に戻し、トーストで知らせる */
   toggleFavorite(item: ClosetItem): Promise<void>
   /** 以下は失敗すると例外を投げる。表示は呼び出し側で行う */
-  saveItem(input: SaveItemInput): Promise<ClosetItem>
+  /** note は、保存はできたが別に知らせたいこと。「保存しました。」と1つのトーストにまとめる */
+  saveItem(input: SaveItemInput, note?: string): Promise<ClosetItem>
+  /** トーストを出さない saveItem。結果の知らせ方を呼び出し側で決める */
+  saveItemQuietly(input: SaveItemInput): Promise<Result & { item: ClosetItem }>
   deleteItem(item: ClosetItem): Promise<void>
   setAccepted(id: string, accepted: boolean): Promise<void>
   saveProfile(profile: Profile): Promise<void>

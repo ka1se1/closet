@@ -59,6 +59,8 @@ describe('router', () => {
   it('各ルートを解釈する', () => {
     expect(parseHash('#/item/abc/edit')).toEqual({ page: 'edit', id: 'abc', demo: false })
     expect(parseHash('#/demo/item/demo-1')).toEqual({ page: 'item', id: 'demo-1', demo: true })
+    expect(parseHash('#/new/bulk')).toEqual({ page: 'bulk', demo: false })
+    expect(parseHash('#/new/other').page).toBe('notfound')
     expect(parseHash('#/nope').page).toBe('notfound')
     expect(href(true, '/')).toBe('#/demo')
   })

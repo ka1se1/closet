@@ -1,14 +1,29 @@
-// 要求の検査・回数の確認・Tavily の検索の呼び出し。
+// 要求の検査・回数の確認・Tavily の検索の呼び出し。写真との見比べは rerank.ts。
 // 構成と失敗の扱いは recognize-item に合わせてある。関数ごとに単独でデプロイするので、
 // 共通の処理も、ほかの関数から読み込まずにここに置く。
 
-import { buildSearchText, parseQuery, readResults, type Candidate, type ProductQuery } from './search.ts'
+import { MAX_BASE64, parseImage, rerank, type Image } from './rerank.ts'
+import {
+  buildSearchTexts,
+  MAX,
+  mergeResults,
+  parseQuery,
+  readResults,
+  type Candidate,
+  type ProductQuery,
+} from './search.ts'
 
 export type Config = {
   supabaseUrl: string
   anonKey: string
   /** 空文字なら、キーなしで使う */
   tavilyKey: string
+  /** 空文字なら、写真と見比べずに、検索結果の順で返す */
+  geminiKey: string
+  /** rerankModel が使えないときの代わり */
+  model: string
+  /** 写真と候補を見比べるモデル。細かい違いを見分けるため、強いものを使う */
+  rerankModel: string
   /** AI認識と合わせた、1人1日の回数 */
   dailyLimit: number
 }
@@ -20,25 +35,30 @@ export type Deps = {
 }
 
 export const DEFAULTS = {
-  /** recognize-item と同じ値にする */
+  /** model と dailyLimit は、recognize-item と同じ値にする */
+  model: 'gemini-3.8-flash',
+  rerankModel: 'gemini-3.8-flash',
   dailyLimit: 20,
 }
 
 export const LIMITS = {
-  /** 検索にかけてよい時間。やり直しと待ちも含めた合計 */
+  /** 検索と、写真との見比べにかけてよい時間。やり直しと待ちも含めた合計 */
   timeoutMs: 45_000,
-  /** そのうち1回の呼び出しにかけてよい時間 */
-  attemptTimeoutMs: 25_000,
+  /** そのうち、検索1回の呼び出しにかけてよい時間。やり直しても、見比べる時間が残る長さにする */
+  attemptTimeoutMs: 15_000,
   retryDelayMs: 1000,
   /** 残り時間がこれより短ければ、やり直さない */
   minRetryMs: 8000,
   supabaseTimeoutMs: 5000,
-  /** 要求の本文の大きさ（文字数）。正しい手がかりなら、これよりずっと短い */
-  maxBody: 8000,
+  /**
+   * 要求の本文の大きさ。手がかりは、バイト数でもこの 32,000 よりずっと短い。写真は上限の2倍まで
+   * 受け取る。少し大きいだけの写真なら、全体を断らずに、写真なしで検索を続けるため
+   */
+  maxBody: 32_000 + MAX_BASE64 * 2,
 }
 
 const ENDPOINT = 'https://api.tavily.com/search'
-/** 一覧やSNSを除くと減るので、出す候補（最大5件）より多めに取る */
+/** 検索1回で受け取る件数。一覧やSNSを除くと減るので、出す候補（最大5件）より多めに取る */
 const MAX_RESULTS = 10
 
 const ALLOWED_ORIGIN = /^(?:https:\/\/ka1se1\.github\.io|http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?)$/
@@ -231,37 +251,56 @@ async function callTavily(
   }
 }
 
-/** 一時的な失敗なら、少し待って1回だけやり直す */
-async function search(text: string, deps: Deps, timeoutMs: number): Promise<unknown> {
+type SearchResult = NonNullable<ReturnType<typeof readResults>>
+
+/** 1つの検索語で検索する。一時的な失敗なら、少し待って1回だけやり直す */
+async function search(text: string, label: string, deps: Deps, deadline: number): Promise<SearchResult> {
   const { sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = deps
-  const deadline = Date.now() + timeoutMs
   const attemptSignal = () =>
     AbortSignal.timeout(Math.min(LIMITS.attemptTimeoutMs, deadline - Date.now()))
-  let result = await callTavily(text, '1/2', attemptSignal(), deps)
+  let result = await callTavily(text, `1/2 query=${label}`, attemptSignal(), deps)
   if (
     'error' in result &&
     result.retryable &&
     deadline - Date.now() - LIMITS.retryDelayMs >= LIMITS.minRetryMs
   ) {
     await sleep(LIMITS.retryDelayMs)
-    result = await callTavily(text, '2/2', attemptSignal(), deps)
+    result = await callTavily(text, `2/2 query=${label}`, attemptSignal(), deps)
   }
   if ('error' in result) throw result.error
-  return result.body
+  const results = readResults(result.body)
+  if (!results) {
+    throw new FindError('bad_response', '検索の結果を読み取れませんでした。もう一度お試しください。', 502)
+  }
+  return results
 }
 
 async function findProducts(
   query: ProductQuery,
+  image: Image | null,
   deps: Deps,
   timeoutMs: number,
 ): Promise<{ candidates: Candidate[]; search_suggestions: string[] }> {
-  const results = readResults(await search(buildSearchText(query), deps, timeoutMs))
-  if (!results) {
-    throw new FindError('bad_response', '検索の結果を読み取れませんでした。もう一度お試しください。', 502)
-  }
-  const { found, candidates } = results
-  // 候補が出ないときに、検索で見つからないのか、商品ページでないと見て捨てたのかを見分ける
-  console.log(`find-product: found=${found} kept=${candidates.length}`)
+  const deadline = Date.now() + timeoutMs
+  const texts = buildSearchTexts(query)
+  const settled = await Promise.allSettled(
+    texts.map((text, i) => search(text, `${i + 1}/${texts.length}`, deps, deadline)),
+  )
+  const results = settled.flatMap((s) => (s.status === 'fulfilled' ? [s.value] : []))
+  // 1つでも成功していれば続ける。すべて失敗したら、いちばん的を絞った1件目の理由を伝える
+  const [first] = settled
+  if (results.length === 0 && first.status === 'rejected') throw first.reason
+
+  const merged = mergeResults(results.map((r) => r.candidates), query)
+  const ranked = image && (await rerank(image, merged, deps, deadline))
+  const candidates = (ranked ?? merged.map((f) => ({ ...f, similarity: null }))).slice(0, MAX.candidates)
+  // 候補が出ないときに、検索で見つからないのか、商品ページでないと見て捨てたのかを見分ける。
+  // kept は重複を除いた数、compared は返す候補のうち写真と見比べた数
+  const found = results.reduce((sum, r) => sum + r.found, 0)
+  const compared = candidates.filter((c) => c.similarity !== null).length
+  console.log(
+    `find-product: queries=${results.length}/${texts.length} found=${found} kept=${merged.length} returned=${candidates.length} compared=${compared}`,
+  )
   // Search Suggestions は Google検索を使うときだけのもの。画面との取り決めを変えないよう、空で返す
   return { candidates, search_suggestions: [] }
 }
@@ -291,8 +330,8 @@ export async function handle(req: Request, deps: Deps, timeoutMs = LIMITS.timeou
     // 入力に問題がないと分かってから数える。使えなかった分で回数を減らさないため
     const invalid = () =>
       new FindError('invalid_query', '検索の手がかりを受け取れませんでした。認識からやり直してください。', 400)
-    // 文字数の上限なので、バイト数ではその4倍まで
-    if (Number(req.headers.get('content-length')) > LIMITS.maxBody * 4) throw invalid()
+    // 本文を読み込む前に、明らかに大きすぎるものを断る
+    if (Number(req.headers.get('content-length')) > LIMITS.maxBody) throw invalid()
     const raw = await req.text()
     if (raw.length > LIMITS.maxBody) throw invalid()
     let body: unknown = null
@@ -304,8 +343,11 @@ export async function handle(req: Request, deps: Deps, timeoutMs = LIMITS.timeou
     const query = parseQuery(body)
     if (!query) throw invalid()
 
+    const image = parseImage(body)
+
+    // 検索の回数や、写真と見比べたかどうかにかかわらず、1回分だけ数える
     await claimUsage(auth, deps)
-    return Response.json(await findProducts(query, deps, timeoutMs), { headers })
+    return Response.json(await findProducts(query, image, deps, timeoutMs), { headers })
   } catch (e) {
     if (e instanceof FindError) return fail(e)
     // 内部の事情が分かる文言は返さず、ログにだけ残す

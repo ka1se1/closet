@@ -12,6 +12,8 @@ const AI = {
   season: ['spring', 'autumn'],
   brand: 'adidas',
   formality: 2,
+  temp_min: 5,
+  temp_max: 28,
   tags: [{ tag: 'ローカット', confidence: 0.9 }],
   search_keywords: ['adidas サンバ OG グレー'],
   confidence: { name: 0.8, category: 0.99, colors: 0.9, pattern: 0.9, material: 0.4, season: 0.5, brand: 0.95 },
@@ -231,6 +233,26 @@ describe('handle', () => {
       expect(claim).toHaveBeenCalledTimes(1)
     }
   })
+  it('quality が high なら、代わりのモデルを先に試す。回数は1回分だけ使う', async () => {
+    const image = { mime_type: 'image/jpeg', data: JPEG }
+    const run = async (quality: unknown, failures: number[], config?: Partial<Config>) => {
+      const { claim, models, call } = setup({
+        ai: failing(...failures),
+        config: { model: 'a', fallbackModel: 'b', ...config },
+      })
+      expect(await call({ image, quality })).toMatchObject({ status: 200, recognition: AI })
+      expect(claim).toHaveBeenCalledTimes(1)
+      return models()
+    }
+    expect(await run('high', [])).toEqual(['b'])
+    expect(await run('high', [503, 503])).toEqual(['b', 'a', 'a'])
+    // 代わりのモデルがなければ、通常のモデルだけを使う
+    expect(await run('high', [503], { fallbackModel: '' })).toEqual(['a', 'a'])
+    // 知らない値はエラーにせず、通常の順にする
+    for (const quality of [undefined, null, 'HIGH', 'low', 1, ['high']]) {
+      expect(await run(quality, [503])).toEqual(['a', 'b'])
+    }
+  })
   it('代わりのモデルも失敗したら、少し待ってもう一度だけ試す', async () => {
     const { claim, models, sleep, call } = setup({ ai: failing(503, 503) })
     expect(await call()).toMatchObject({ status: 200, recognition: AI })
@@ -401,6 +423,19 @@ describe('normalize', () => {
       name: 1, category: 0, colors: 0.46, pattern: null, material: null, season: null, brand: null,
     })
   })
+  it('気温の目安を整数にして範囲に収め、上下が逆なら入れ替える', () => {
+    const temps = (temp_min: unknown, temp_max: unknown) => {
+      const r = normalize({ ...AI, temp_min, temp_max })!
+      return [r.temp_min, r.temp_max]
+    }
+    expect(temps(4.6, 20.2)).toEqual([5, 20])
+    expect(temps(-0.2, 20)).toEqual([0, 20])
+    expect(temps(-50, 99)).toEqual([-20, 45])
+    expect(temps(25, 10)).toEqual([10, 25])
+    expect(temps(null, 15)).toEqual([null, 15])
+    expect(temps('10', NaN)).toEqual([null, null])
+    expect(temps(undefined, undefined)).toEqual([null, null])
+  })
   it('長さと件数を抑える', () => {
     const many = Array.from({ length: 50 }, (_, i) => `語${i}`)
     const r = normalize({
@@ -411,10 +446,12 @@ describe('normalize', () => {
       tags: many.map((tag) => ({ tag, confidence: 0.5 })),
     })!
     expect(r.name).toBe('👟'.repeat(80))
-    expect([r.colors.length, r.search_keywords.length, r.tags.length]).toEqual([5, 4, 8])
+    expect([r.colors.length, r.search_keywords.length, r.tags.length]).toEqual([5, 6, 8])
   })
   it('検索語がなければ名前で代える。服の情報がなければ null', () => {
     expect(normalize({ ...AI, search_keywords: [] })!.search_keywords).toEqual([AI.name])
+    expect(normalize({ ...AI, name: 'あ'.repeat(80), search_keywords: [] })!.search_keywords).toEqual(['あ'.repeat(60)])
+    expect(normalize({ ...AI, name: null, search_keywords: [] })!.search_keywords).toEqual([])
     for (const v of [null, [], 'x', {}, { name: 'null', colors: [], tags: [{ tag: '空', confidence: 1 }] }]) {
       expect(normalize(v)).toBeNull()
     }

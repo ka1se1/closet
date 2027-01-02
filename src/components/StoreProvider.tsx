@@ -135,6 +135,24 @@ export function StoreProvider({ repo: onlineRepo, userId, email, onLogout, child
     const setFavorite = (id: string, favorite: boolean) =>
       update((d) => ({ ...d, items: d.items.map((i) => (i.id === id ? { ...i, favorite } : i)) }))
 
+    const saveItemQuietly: Store['saveItemQuietly'] = async (input) => {
+      const saved = await repo.saveItem(input)
+      const { item } = saved
+      update((d) => {
+        const isNewBrand = item.brand_id && !d.brands.some((b) => b.id === item.brand_id)
+        return {
+          ...d,
+          brands: isNewBrand
+            ? [...d.brands, { id: item.brand_id!, name: item.brand_name ?? '' }]
+            : d.brands,
+          items: d.items.some((i) => i.id === item.id)
+            ? d.items.map((i) => (i.id === item.id ? item : i))
+            : [item, ...d.items],
+        }
+      })
+      return saved
+    }
+
     return {
       repo,
       data,
@@ -160,21 +178,11 @@ export function StoreProvider({ repo: onlineRepo, userId, email, onLogout, child
         }
       },
 
-      async saveItem(input) {
-        const { item, warning } = await repo.saveItem(input)
-        update((d) => {
-          const isNewBrand = item.brand_id && !d.brands.some((b) => b.id === item.brand_id)
-          return {
-            ...d,
-            brands: isNewBrand
-              ? [...d.brands, { id: item.brand_id!, name: item.brand_name ?? '' }]
-              : d.brands,
-            items: d.items.some((i) => i.id === item.id)
-              ? d.items.map((i) => (i.id === item.id ? item : i))
-              : [item, ...d.items],
-          }
-        })
-        toast(warning ?? '保存しました。')
+      saveItemQuietly,
+      async saveItem(input, note = '') {
+        const { item, warning } = await saveItemQuietly(input)
+        // トーストは1つしか出せず、続けて出すと前のものが消えるので、まとめて知らせる
+        toast(`${warning ?? '保存しました。'}${note}`)
         return item
       },
 

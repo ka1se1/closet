@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 export type Page =
-  | { page: 'closet' | 'new' | 'outfits' | 'profile' | 'login' | 'notfound' }
+  | { page: 'closet' | 'new' | 'bulk' | 'outfits' | 'profile' | 'login' | 'notfound' }
   | { page: 'suggest' | 'outfit-new' | 'log' | 'stats' }
   | { page: 'item' | 'edit' | 'outfit-edit' | 'partner'; id: string }
   | { page: 'invite'; code: string }
@@ -27,6 +27,7 @@ function parsePage(parts: string[]): Page {
   if (head === 'partner' && id && parts.length === 2) return { page: 'partner', id }
   // コードの形は画面で確かめ、壊れたリンクだと伝える
   if (head === 'invite' && parts.length <= 2) return { page: 'invite', code: id ?? '' }
+  if (head === 'new' && id === 'bulk' && parts.length === 2) return { page: 'bulk' }
   if (head === 'outfits' && parts.length === 2) {
     if (id === 'new') return { page: 'outfit-new' }
     if (id === 'suggest') return { page: 'suggest' }

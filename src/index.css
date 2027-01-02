@@ -668,11 +668,6 @@ h3 {
   color: var(--sub);
   font-size: 12px;
 }
-.field-label em {
-  margin-left: 8px;
-  color: var(--accent);
-  font-style: normal;
-}
 .field input:not([type='checkbox']),
 .field select {
   width: 100%;
@@ -869,6 +864,45 @@ h3 {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-height: 1.45;
+}
+.candidate-similarity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  font-size: 12px;
+}
+.candidate-similarity .recognition-low {
+  margin-left: 0;
+}
+.reread {
+  margin-top: 20px;
+}
+
+/* 一括登録 */
+.bulk-list {
+  display: flex;
+  flex-direction: column;
+}
+.bulk-list li {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.bulk-list .form-error {
+  margin-top: 4px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.bulk-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .candidate-picked {
   display: block;

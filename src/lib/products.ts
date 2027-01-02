@@ -10,7 +10,12 @@ export type ProductCandidate = {
   shop: string | null
   /** 検索で見つかった画像。商品ページから写真を読み取れないときに使う */
   image_url: string | null
+  /** 元の写真とどれだけ似ているか（0〜1）。見比べていなければ null */
+  similarity: number | null
 }
+
+/** これより低ければ、別の商品かもしれないと知らせる。採点の基準では、0.4 が「似ているが別の商品」 */
+export const LOW_SIMILARITY = 0.5
 
 export type FoundProducts = {
   candidates: ProductCandidate[]
@@ -42,7 +47,10 @@ export function parseProducts(body: unknown): FoundProducts | null {
     const url = safeHttpUrl(text(c?.url))
     if (!title || !url || found.has(url)) continue
     const image_url = safeHttpUrl(text(c?.image_url))
-    found.set(url, { title, url, shop: text(c?.shop), image_url })
+    const score = c?.similarity
+    const similarity =
+      typeof score === 'number' && Number.isFinite(score) ? Math.min(1, Math.max(0, score)) : null
+    found.set(url, { title, url, shop: text(c?.shop), image_url, similarity })
   }
   return {
     candidates: [...found.values()].slice(0, 5),

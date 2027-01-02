@@ -4,8 +4,11 @@ import {
   buildLensUrl,
   buildSearchLinks,
   fillFromRecognition,
+  isAiBlocked,
   parseRecognition,
-  recognizeErrorMessage,
+  refreshFromRecognition,
+  toRecognitionError,
+  withManualHint,
   type FillTarget,
   type RecognitionResult,
 } from './recognize'
@@ -19,12 +22,15 @@ const RESULT: RecognitionResult = {
   season: ['spring', 'autumn'],
   brand: 'adidas',
   formality: 2,
+  temp_min: 5,
+  temp_max: 25,
   tags: [{ tag: 'ローカット', confidence: 0.9 }],
   search_keywords: ['adidas サンバ OG'],
   confidence: { name: 0.8, category: 0.99, colors: 0.9, pattern: 0.9, material: 0.4, season: 0.5, brand: null },
 }
 const EMPTY: FillTarget = {
-  name: '', category: '', pattern: '', material: '', formality: '', colors: [], season: [], brand: '',
+  name: '', category: '', pattern: '', material: '', formality: '', temp_min: '', temp_max: '',
+  colors: [], season: [], brand: '',
 }
 
 describe('parseRecognition', () => {
@@ -49,6 +55,16 @@ describe('parseRecognition', () => {
         name: null, category: null, colors: null, pattern: null, material: null, season: null, brand: null,
       },
     })
+  })
+  it('気温は範囲内の整数だけを受け取り、上下が逆なら両方捨てる', () => {
+    const temps = (temp_min: unknown, temp_max: unknown) => {
+      const r = parseRecognition({ recognition: { ...RESULT, temp_min, temp_max } })
+      return [r?.temp_min, r?.temp_max]
+    }
+    expect(temps(-5, null)).toEqual([-5, null])
+    expect(temps('5', 99)).toEqual([null, null])
+    expect(temps(1.5, 20)).toEqual([null, 20])
+    expect(temps(20, 5)).toEqual([null, null])
   })
 })
 
@@ -76,6 +92,7 @@ describe('fillFromRecognition', () => {
     const { next, rows } = fillFromRecognition(EMPTY, RESULT)
     expect(next).toEqual({
       name: 'adidas サンバOG', category: 'shoes', pattern: '無地', material: 'スエード', formality: '2',
+      temp_min: '5', temp_max: '25',
       colors: ['グレー', '白'], season: ['spring', 'autumn'], brand: 'adidas',
     })
     expect(rows.every((r) => r.filled)).toBe(true)
@@ -100,21 +117,56 @@ describe('fillFromRecognition', () => {
   it('読み取れなかった項目には触れず、表示もしない', () => {
     const nothing: RecognitionResult = {
       ...RESULT, name: null, category: null, colors: [], pattern: null, material: null, season: [],
-      brand: null, formality: null,
+      brand: null, formality: null, temp_min: null, temp_max: null,
     }
     expect(fillFromRecognition({ ...EMPTY, colors: ['白'] }, nothing)).toEqual({
       next: { ...EMPTY, colors: ['白'] },
       rows: [],
     })
   })
+  it('気温は空いている側だけに入れ、上下が逆になるなら入れない', () => {
+    const fill = (temp_min: string, temp_max: string) => {
+      const { next } = fillFromRecognition({ ...EMPTY, temp_min, temp_max }, RESULT)
+      return [next.temp_min, next.temp_max]
+    }
+    expect(fill('10', '')).toEqual(['10', '25'])
+    expect(fill('30', '')).toEqual(['30', ''])
+    expect(fill('0', '3')).toEqual(['0', '3'])
+  })
+  it('addToLists が false なら、色と季節も空のときだけ入れる', () => {
+    const fill = (target: FillTarget) =>
+      fillFromRecognition(target, RESULT, { addToLists: false }).next
+    expect(fill({ ...EMPTY, colors: ['紺', 'ネイビー'] })).toMatchObject({
+      colors: ['紺', 'ネイビー'], season: ['spring', 'autumn'],
+    })
+    expect(fill({ ...EMPTY, season: ['winter'] })).toMatchObject({
+      colors: ['グレー', '白'], season: ['winter'],
+    })
+  })
 })
 
-it('失敗の文言は手入力を案内し、同じ案内を繰り返さない', async () => {
-  const http = (message: string) => new FunctionsHttpError(Response.json({ error: { code: 'x', message } }))
+it('読み直し: 特徴は新しい結果に替え、ほかは空のときだけ入れる。読めなかった特徴は残す', () => {
+  const current: FillTarget = {
+    name: '自分の名前', category: 'tops', pattern: 'チェック', material: 'ウール', formality: '5',
+    temp_min: '-10', temp_max: '0', colors: ['黒'], season: ['winter'], brand: '',
+  }
+  expect(refreshFromRecognition(current, { ...RESULT, pattern: null, temp_max: null })).toEqual({
+    ...current, material: 'スエード', formality: '2', temp_min: '5', temp_max: '', brand: 'adidas',
+  })
+})
+
+it('失敗の文言と種類を受け取り、フォームでは手入力の案内を重ねずに足す', async () => {
+  const http = (message: string, code = 'x') =>
+    toRecognitionError(new FunctionsHttpError(Response.json({ error: { code, message } })))
   const notSet = 'AI認識はまだ設定されていません。手で入力して保存できます。'
-  expect(await recognizeErrorMessage(http(notSet))).toBe(notSet)
-  expect(await recognizeErrorMessage(http('混み合っています。'))).toBe(
-    '混み合っています。下の欄に手で入力して保存できます。',
-  )
-  expect(await recognizeErrorMessage(null)).toContain('つながりませんでした')
+  const error = await http(notSet, 'not_configured')
+  expect(error).toMatchObject({ message: notSet, code: 'not_configured' })
+  expect(withManualHint(error.message)).toBe(notSet)
+  expect(withManualHint('混み合っています。')).toBe('混み合っています。下の欄に手で入力して保存できます。')
+  expect((await toRecognitionError(null)).message).toContain('つながりませんでした')
+  // 次の写真でも同じ失敗になるものだけ、一括登録を止める
+  expect(isAiBlocked(error)).toBe(true)
+  expect(isAiBlocked(await http('上限です。', 'rate_limited'))).toBe(true)
+  expect(isAiBlocked(await http('服がありません。', 'not_recognized'))).toBe(false)
+  expect(isAiBlocked(new Error('x'))).toBe(false)
 })

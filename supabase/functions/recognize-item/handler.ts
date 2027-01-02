@@ -131,6 +131,13 @@ async function claimUsage(auth: Auth, { fetch, config }: Deps): Promise<void> {
   }
 }
 
+/** high なら、代わりのモデル（GEMINI_FALLBACK_MODEL）を先に試す */
+type Quality = 'high' | 'normal'
+
+/** 知らない値は通常の動作にする。写真が正しければ、認識はできるため */
+const parseQuality = (body: unknown): Quality =>
+  (body as { quality?: unknown } | null)?.quality === 'high' ? 'high' : 'normal'
+
 type Image = { mimeType: string; data: string }
 
 function parseImage(body: unknown): Image {
@@ -248,10 +255,17 @@ async function callGemini(
 }
 
 /** 一時的な失敗なら、代わりのモデルで、それでもだめなら少し待ってもう一度やり直す */
-async function generate(image: Image, deps: Deps, timeoutMs: number): Promise<GeminiResponse | null> {
+async function generate(
+  image: Image,
+  quality: Quality,
+  deps: Deps,
+  timeoutMs: number,
+): Promise<GeminiResponse | null> {
   const { config, sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = deps
-  const model = config.model.replace(/^models\//, '')
-  const fallback = config.fallbackModel.replace(/^models\//, '')
+  const normal = config.model.replace(/^models\//, '')
+  const other = config.fallbackModel.replace(/^models\//, '')
+  // high は順番を入れ替えるだけで、試す回数の上限は変えない
+  const [model, fallback] = quality === 'high' && other ? [other, normal] : [normal, other]
   // 混雑は同じモデルで続きやすく、失敗が返るまでに10秒ほどかかることもある。
   // 別のモデルなら混み具合も別なので、先に、待たずに試す
   const retries =
@@ -277,8 +291,13 @@ async function generate(image: Image, deps: Deps, timeoutMs: number): Promise<Ge
   return result.body
 }
 
-async function recognize(image: Image, deps: Deps, timeoutMs: number): Promise<Recognition> {
-  const body = await generate(image, deps, timeoutMs)
+async function recognize(
+  image: Image,
+  quality: Quality,
+  deps: Deps,
+  timeoutMs: number,
+): Promise<Recognition> {
+  const body = await generate(image, quality, deps, timeoutMs)
   const parts = body?.candidates?.[0]?.content?.parts
   const text = (Array.isArray(parts) ? parts : [])
     .map((p) => (typeof p?.text === 'string' && p.thought !== true ? p.text : ''))
@@ -339,9 +358,11 @@ export async function handle(req: Request, deps: Deps, timeoutMs = LIMITS.timeou
     if (Number(req.headers.get('content-length')) > MAX_BASE64 + 1000) {
       throw new RecognizeError('image_too_large', '写真が大きすぎます。小さい写真を選んでください。', 400)
     }
-    const image = parseImage(await req.json().catch(() => null))
+    const body: unknown = await req.json().catch(() => null)
+    const image = parseImage(body)
     await claimUsage(auth, deps)
-    return Response.json({ recognition: await recognize(image, deps, timeoutMs) }, { headers })
+    const recognition = await recognize(image, parseQuality(body), deps, timeoutMs)
+    return Response.json({ recognition }, { headers })
   } catch (e) {
     if (e instanceof RecognizeError) return fail(e)
     // 内部の事情が分かる文言は返さず、ログにだけ残す

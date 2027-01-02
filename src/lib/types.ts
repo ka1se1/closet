@@ -180,10 +180,16 @@ export interface Repo {
   fetchStoredImage(path: string): Promise<File>
   /** 未保存の写真をGoogleレンズに渡せるよう一時保存し、公開URLを返す。古い一時ファイルも片付ける */
   uploadLensPhoto(photo: File): Promise<string>
-  /** 写真から服の特徴を読み取る。デモでは写真を使わず、見本を返す */
-  recognizeItem(photo: File): Promise<RecognitionResult>
-  /** 認識結果から商品ページの候補を探す。1日の回数を1回分使う。デモでは見本を返す */
-  findProducts(result: RecognitionResult): Promise<FoundProducts>
+  /**
+   * 写真から服の特徴を読み取る。1日の回数を1回分使う。デモでは写真を使わず、見本を返す。
+   * quality を high にすると、精度の高いモデルを先に使う
+   */
+  recognizeItem(photo: File, options?: { quality?: 'high' | 'normal' }): Promise<RecognitionResult>
+  /**
+   * 認識結果から商品ページの候補を探し、元の写真に似ている順に並べる。1日の回数を1回分使う。
+   * デモでは見本を返す
+   */
+  findProducts(result: RecognitionResult, photo: File): Promise<FoundProducts>
   /** 共有は別の画面でだけ使うので、load には含めない（0005 の適用前でもアプリは開く） */
   loadSharing(): Promise<Sharing>
   createInvite(): Promise<Invite>

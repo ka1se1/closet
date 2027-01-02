@@ -211,9 +211,6 @@ it('追加: DBに拒否されたら写真を片付け、再送すると保存さ
   }
   await open('#/new')
   await waitForText('アイテムを追加')
-  await click('保存する')
-  expect(pageText()).toContain('名前を入力してください')
-
   await fill('名前', 'テストシャツ')
   await fill('カテゴリ', 'tops')
   const input = document.querySelector<HTMLInputElement>('input[type=file]')!
@@ -314,8 +311,9 @@ it('購入情報: 詳細・フォーム・統計・並べ替え・共有の説�
   for (const [hash, text] of [
     ['#/demo', '最後に着た日が古い順'],
     ['#/demo/item/demo-2', '着用回数'],
-    ['#/demo/item/demo-2/edit', 'フォーマル度'],
-    ['#/demo/new', '気温の下限'],
+    ['#/demo/item/demo-2/edit', 'アイテムを編集'],
+    ['#/demo/new', '基本情報'],
+    ['#/demo/new/bulk', '写真をまとめて登録'],
     ['#/demo/log', '統計'],
     ['#/demo/log/stats', '色の偏り'],
     ['#/demo/profile', '見えないもの'],
@@ -449,11 +447,16 @@ async function choosePhoto() {
   await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
 }
 
+const RECOGNIZE = '/functions/v1/recognize-item'
+const recognizeCalls = () => calls.filter((c) => c.path === RECOGNIZE)
+const findButton = (label: string) =>
+  [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)
+
 it('画像の選択: サイトの画像をメインにすると、認識も保存もその画像になる', async () => {
   signIn()
   handler = ({ method, path, body }) => {
     if (path === '/functions/v1/import-url') return { body: 'image-bytes', binary: true }
-    if (path === '/functions/v1/recognize-item') {
+    if (path === RECOGNIZE) {
       return { body: { recognition: { name: 'AIの名前', tags: [{ tag: '無地', confidence: 0.9 }] } } }
     }
     if (path.startsWith('/storage/')) return { body: { Key: 'x', path: 'x', Id: 'x' } }
@@ -473,7 +476,7 @@ it('画像の選択: サイトの画像をメインにすると、認識も保�
 
   await click('サイトの画像をメインにする')
   expect([pressed('自分の写真'), pressed('サイトの画像')]).toEqual(['false', 'true'])
-  await click('AIで認識（サイトの画像）')
+  await click('AIで商品候補を探す')
   await waitForText('AIの認識結果')
   // メインを変えると、前の画像の認識結果は消える
   await click('自分の写真をメインにする')
@@ -482,6 +485,8 @@ it('画像の選択: サイトの画像をメインにすると、認識も保�
 
   await click('保存する')
   await waitForText('着用回数')
+  // 捨てた結果は使わず、保存するときに、いまのメインの画像を読み取る
+  expect(recognizeCalls()).toHaveLength(2)
   // 認識のときに取得した画像を、保存でも使う
   const fetched = calls.filter((c) => c.path === '/functions/v1/import-url')
   expect(fetched.map((c) => c.body)).toEqual([{ image_url: 'https://shop.jp/1.jpg' }])
@@ -492,7 +497,6 @@ it('画像の選択: サイトの画像をメインにすると、認識も保�
     image_path: uploads[0].path.replace('/storage/v1/object/item/', ''),
   })
   expect(uploads[0].path).toMatch(/-site\.jpg$/)
-  expect(calls.some((c) => c.path === '/rest/v1/item_tags')).toBe(false)
 })
 
 const STORED = {
@@ -528,8 +532,15 @@ function editStored(images: Partial<typeof STORED> | object = {}, latest?: objec
 const writes = () =>
   calls.filter((c) => /^\/(rest|storage)\//.test(c.path) && c.method !== 'GET')
 const patchBody = () => calls.find((c) => c.method === 'PATCH')?.body
+/** 保存済みの写真への書き込み。AIに渡すための読み込み（GET）は含めない */
 const storageCalls = () =>
-  calls.filter((c) => c.path.startsWith('/storage/')).map((c) => [c.method, c.body])
+  writes().filter((c) => c.path.startsWith('/storage/')).map((c) => [c.method, c.body])
+
+/** 読み取り済みで、項目がそろっている服。画像を変えなければ、保存でAIを使わない */
+const COMPLETE = {
+  colors: ['白'], season: ['summer'], pattern: '無地', material: '綿', formality: 2,
+  temp_min: 20, temp_max: 30,
+}
 
 it('画像の選択: サイトの画像を取り込めなければ、保存を中止して自分の写真を残す', async () => {
   await editStored()
@@ -634,7 +645,7 @@ it('古い画面: 服がほかの端末で消えていたら、理由を出し�
 })
 
 it('古い画面: 写真なし・画像URLありで開いていても、別の端末で足した写真を残す', async () => {
-  await editStored({ image_path: null }, { image_path: `${USER.id}/i1/2.jpg` })
+  await editStored({ ...COMPLETE, image_path: null }, { image_path: `${USER.id}/i1/2.jpg` })
   await waitForText('アイテムを編集')
   await fill('名前', '新しい名前')
   await click('保存する')
@@ -853,7 +864,7 @@ it('離脱の確認: AIが入れた内容も未保存とみなし、外部リン
   const confirm = stubConfirm(false)
   await open('#/demo/new')
   await waitForText('見本の結果を入れます')
-  await click('AIで認識')
+  await click('AIで商品候補を探す')
   await waitForText('認識結果の見本')
   expect(warnsOnUnload()).toBe(true)
   await act(async () => document.querySelector<HTMLElement>('.search-links a')!.click())
@@ -946,7 +957,7 @@ it('デモ: 2つの画像候補が並び、切り替えと取り外しを試せ�
   await waitForText('自分の写真（保存済み）')
   expect(pressed('サイトの画像')).toBe('false')
   await click('サイトの画像をメインにする')
-  expect(pageText()).toContain('AIで認識（サイトの画像）')
+  expect(pressed('サイトの画像')).toBe('true')
   await click('サイトの画像を外す')
   expect(pressed('自分の写真（保存済み）')).toBe('true')
   expect(pressed('サイトの画像')).toBeUndefined()
@@ -958,11 +969,11 @@ it('デモ: 2つの画像候補が並び、切り替えと取り外しを試せ�
 const inputValues = () =>
   [...document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input,select')].map((i) => i.value)
 
-it('AI認識: 写真から空いている項目を埋め、商品ページで名前を確定し、タグも保存する', async () => {
+it('AIの商品候補: 写真から空いている項目を埋め、商品ページで名前を確定し、保存では読み直さずタグも入れる', async () => {
   signIn()
   let configured = false
   handler = ({ method, path, body }) => {
-    if (path === '/functions/v1/recognize-item') {
+    if (path === RECOGNIZE) {
       if (!configured) {
         return { status: 503, body: { error: { code: 'not_configured', message: 'AI認識はまだ設定されていません。手で入力して保存できます。' } } }
       }
@@ -998,23 +1009,24 @@ it('AI認識: 写真から空いている項目を埋め、商品ページで名
   }
   await open('#/new')
   await waitForText('Gemini APIに送信されます')
-  const button = () => [...document.querySelectorAll('button')].find((b) => b.textContent?.startsWith('AIで認識'))!
+  expect(pageText()).toContain('2回分（読み取りと候補の検索で1回ずつ）')
+  const button = () => findButton('AIで商品候補を探す')!
   expect(button().disabled).toBe(true)
-  const input = document.querySelector<HTMLInputElement>('input[type=file]')!
-  Object.defineProperty(input, 'files', { value: [new File(['x'], 'a.png')] })
-  await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+  await choosePhoto()
   expect(button().disabled).toBe(false)
 
-  await click('AIで認識（自分の写真）')
+  await click('AIで商品候補を探す')
   await waitForText('まだ設定されていません')
   configured = true
-  await fill('素材', 'リネン')
-  await click('AIで認識（自分の写真）')
+  await fill('サイズ', 'L')
+  await click('AIで商品候補を探す')
   await waitForText('AIの認識結果')
-  expect(calls.findLast((c) => c.path === '/functions/v1/recognize-item')!.body).toEqual({
+  expect(recognizeCalls().at(-1)!.body).toEqual({
     image: { mime_type: 'image/jpeg', data: btoa('jpeg') },
+    quality: 'high',
   })
-  expect(inputValues()).toEqual(expect.arrayContaining(['AIの名前', 'onepiece', 'リネン', 'AI BRAND']))
+  expect(inputValues()).toEqual(expect.arrayContaining(['AIの名前', 'onepiece', 'L', 'AI BRAND']))
+  expect(pageText()).toContain('写真をもう一度AIに送ることはありません')
   expect(pageText()).toContain('自信低め')
   expect(pageText()).toContain('Googleレンズで探す') // 未保存の写真でも使える
   const shop = document.querySelector<HTMLAnchorElement>('.search-links a')!
@@ -1028,12 +1040,19 @@ it('AI認識: 写真から空いている項目を埋め、商品ページで名
   })
   await click('読み取る')
   await waitForText('空いている項目に入れました')
-  expect(inputValues()).toEqual(expect.arrayContaining(['商品名', 'ACME', 'リネン']))
+  expect(inputValues()).toEqual(expect.arrayContaining(['商品名', 'ACME', 'L']))
+  // AIが入れた色を外したら、保存で読み取り結果を使い回しても戻らない
+  await click('ネイビーを外す')
 
   // 自動では保存しない。タグの保存に失敗しても、服は保存される
   expect(calls.some((c) => c.path === '/rest/v1/closet_items' && c.method === 'POST')).toBe(false)
   await click('保存する')
   await waitForText('特徴タグは保存できませんでした')
+  expect(recognizeCalls()).toHaveLength(2)
+  expect(savedItem()).toMatchObject({
+    name: '商品名', category: 'onepiece', colors: [], season: ['winter'], size: 'L',
+    pattern: '無地', material: 'ウール', formality: 3,
+  })
   expect(window.location.hash).toMatch(/^#\/item\//)
   expect(pageText()).not.toContain('古いタグ')
   const tagCalls = calls.filter((c) => c.path === '/rest/v1/item_tags')
@@ -1046,9 +1065,410 @@ it('AI認識: 写真から空いている項目を埋め、商品ページで名
 it('デモ: 写真を選ばなくても、見本と分かる形でAI認識を試せる', async () => {
   await open('#/demo/new')
   await waitForText('見本の結果を入れます')
-  await click('AIで認識')
+  await click('AIで商品候補を探す')
   await waitForText('実際にAIが認識したものではありません')
-  expect(inputValues()).toEqual(expect.arrayContaining(['shoes', 'スエード', 'adidas']))
+  expect(inputValues()).toEqual(expect.arrayContaining(['shoes', 'adidas']))
+  expect(document.querySelector('.recognition-rows')?.textContent).toContain('スエード')
+  expect(document.querySelector('.recognition-rows')?.textContent).toContain('5 – 25℃')
+  expect(calls).toEqual([])
+})
+
+/** 描き直しと通信が交互に続く処理を待つ。1つの act の中で待ち続けると、描き直しが進まないため */
+const settleText = (text: string) =>
+  vi.waitFor(
+    async () => {
+      await act(() => new Promise<void>((r) => setTimeout(r, 10)))
+      expect(pageText()).toContain(text)
+    },
+    { timeout: 2000, interval: 10 },
+  )
+
+const READ = {
+  name: 'AIの名前', category: 'shoes', colors: ['紺'], pattern: '無地', material: 'ウール',
+  season: ['winter'], brand: 'AI BRAND', formality: 3, temp_min: -5, temp_max: 12,
+  tags: [{ tag: 'ローカット', confidence: 0.9 }], search_keywords: ['紺 スニーカー'],
+}
+/** 服の保存で送った行（新規登録） */
+const savedItem = () =>
+  calls.findLast((c) => c.path === '/rest/v1/closet_items' && c.method === 'POST')?.body
+
+/** 写真の保存と服の登録は成功し、認識は read の応答を返す */
+function saveHandler(read: Handler): Handler {
+  return (call) => {
+    const { method, path, body } = call
+    if (path === RECOGNIZE) return read(call)
+    if (path.startsWith('/storage/')) return { body: UPLOADED }
+    if (path === '/rest/v1/brands' && method === 'POST') {
+      return { status: 201, body: { id: 'b1', name: (body as { name: string }).name } }
+    }
+    if (path === '/rest/v1/closet_items' && method === 'POST') {
+      return { status: 201, body: { ...(body as object), wear_count: 0, brands: null, item_tags: [] } }
+    }
+    return undefined
+  }
+}
+
+it('保存時のAI入力: 空いている項目とタグだけを埋めて保存する', async () => {
+  signIn()
+  let release = () => {}
+  const waiting = new Promise<void>((resolve) => (release = resolve))
+  handler = saveHandler(() => ({ body: { recognition: READ } }))
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await fill('名前', '自分の名前')
+  await click('白を追加')
+  await choosePhoto()
+  // 送り先と無料枠の扱いを、保存ボタンのそばで知らせる
+  const hint = document.querySelector('.form > .hint')!.textContent
+  expect(hint).toContain('GoogleのGemini APIに送信されます')
+  expect(hint).toContain('サービス改善に使われることがある')
+
+  const respond = globalThis.fetch
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    if (String(args[0]).includes(RECOGNIZE)) await waiting
+    return respond(...args)
+  })
+  await click('保存する')
+  expect(isDisabled('AIで読み取っています…')).toBe(true)
+  expect(savedItem()).toBeUndefined()
+  release()
+  await waitForText('着用回数')
+  expect(recognizeCalls().map((c) => (c.body as { quality: string }).quality)).toEqual(['normal'])
+  expect(calls.some((c) => c.path === FIND)).toBe(false)
+  expect(savedItem()).toMatchObject({
+    name: '自分の名前', category: 'shoes', colors: ['白', '紺'], season: ['winter'], brand_id: 'b1',
+    pattern: '無地', material: 'ウール', formality: 3, temp_min: -5, temp_max: 12,
+  })
+  expect(calls.findLast((c) => c.path === '/rest/v1/item_tags')?.body).toMatchObject([
+    { tag: 'ローカット', source: 'ai' },
+  ])
+})
+
+it('保存時のAI入力: 失敗しても、名前なし・other で保存し、理由を1つのトーストで知らせる', async () => {
+  signIn()
+  handler = saveHandler(() => ({
+    status: 429, body: { error: { code: 'rate_limited', message: 'AI認識は1日100回までです。' } },
+  }))
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await choosePhoto()
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(savedItem()).toMatchObject({ name: null, category: 'other', colors: [], material: null })
+  expect(document.querySelector('.detail-name')?.textContent).toBe('名前なし')
+  expect(document.querySelector('.toast')?.textContent).toMatch(
+    /^保存しました。AIでは読み取れませんでした（AI認識は1日100回までです）。/,
+  )
+})
+
+it('保存時のAI入力: 保存に失敗してやり直しても、もう一度読み取らない', async () => {
+  signIn()
+  let reject = true
+  const respond = saveHandler(() => ({ body: { recognition: READ } }))
+  handler = (call) =>
+    reject && call.path === '/rest/v1/closet_items' && call.method === 'POST'
+      ? { status: 403, body: { code: '42501', message: 'denied' } }
+      : respond(call)
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await choosePhoto()
+  await click('保存する')
+  await waitForText('権限がありません')
+  expect(inputValues()).toContain('AIの名前')
+  expect(calls.some((c) => c.path === FIND)).toBe(false)
+  reject = false
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(recognizeCalls()).toHaveLength(1)
+})
+
+it('保存時のAI入力: 待っている間に画面を離れたら、保存しない', async () => {
+  signIn()
+  stubConfirm(true)
+  let release = () => {}
+  const waiting = new Promise<void>((resolve) => (release = resolve))
+  handler = saveHandler(() => ({ body: { recognition: READ } }))
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await choosePhoto()
+  const respond = globalThis.fetch
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    if (String(args[0]).includes(RECOGNIZE)) await waiting
+    return respond(...args)
+  })
+  await click('保存する')
+  await click('記録')
+  await waitFor(() => expect(window.location.hash).toBe('#/log'))
+  release()
+  await settleText('保存を中止しました')
+  expect(savedItem()).toBeUndefined()
+  expect(window.location.hash).toBe('#/log')
+})
+
+it('新規登録: 写真がなければAIを使わず、すべて空のままでも保存できる', async () => {
+  signIn()
+  handler = saveHandler(() => ({ body: { recognition: READ } }))
+  await open('#/new')
+  await waitForText('画像がないため、AIは使いません')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(savedItem()).toMatchObject({ name: null, category: 'other' })
+  expect(recognizeCalls()).toEqual([])
+})
+
+it('編集: 項目がそろっていて画像も同じなら、AIを使わない。画像を変えたら使い、空欄だけを埋める', async () => {
+  signIn()
+  const row = { ...STORED, ...COMPLETE, name: null, category: 'outer', brands: { name: 'ACME' } }
+  let current: object = { ...row, name: 'シャツ' }
+  handler = ({ method, path, body }) => {
+    if (path === RECOGNIZE) return { body: { recognition: READ } }
+    if (path.startsWith('/storage/')) return { body: [{ name: 'x' }] }
+    if (path === '/rest/v1/closet_items') {
+      if (method === 'PATCH') current = { ...current, ...(body as object) }
+      return { body: method === 'PATCH' ? current : [current] }
+    }
+    return undefined
+  }
+  await open('#/item/i1/edit')
+  await waitForText('この保存ではAIを使いません')
+  await fill('サイズ', 'L')
+  await click('保存する')
+  await waitForText('着用回数')
+  expect(recognizeCalls()).toEqual([])
+  // 入力欄のない特徴も、消えずに残る
+  expect(patchBody()).toEqual({ size: 'L' })
+
+  await click('編集')
+  await waitForText('アイテムを編集')
+  await fill('名前', '')
+  await choosePhoto()
+  await click('保存する')
+  await waitForText('AIの名前')
+  expect(recognizeCalls()).toHaveLength(1)
+  expect(calls.findLast((c) => c.method === 'PATCH')?.body).toEqual({
+    name: 'AIの名前', image_path: expect.stringMatching(/\/i1\/\d+\.jpg$/),
+  })
+})
+
+it('フォーム: 特徴の入力欄と必須の表示がなく、保存時にAIが入れると案内する', async () => {
+  await open('#/demo/new')
+  await waitForText('保存時にAIが写真から読み取って入れます')
+  const labels = [...document.querySelectorAll('.field-label')].map((e) => e.textContent)
+  expect(labels).toEqual(['商品ページURL', '画像URL', '名前', 'カテゴリ', '色', '季節', 'ブランド', 'サイズ'])
+  expect(pageText()).not.toContain('必須')
+  expect(pageText()).toContain('空欄は保存時にAIが埋めます')
+})
+
+/** 保存済みの服の詳細を開く。認識は read の応答を返す */
+async function openStored(row: object, read: Handler) {
+  signIn()
+  const stored = { ...STORED, ...COMPLETE, ...row }
+  handler = (call) => {
+    const { method, path, body } = call
+    if (path === RECOGNIZE) return read(call)
+    if (path === '/rest/v1/closet_items') {
+      return { body: method === 'PATCH' ? { ...stored, ...(body as object) } : [stored] }
+    }
+    return undefined
+  }
+  await open('#/item/i1')
+  await waitForText('着用回数')
+}
+
+it('読み直し: 特徴は新しい結果に替え、名前などは空のときだけ入れ、写真は変えない', async () => {
+  await openStored(
+    { colors: [], item_tags: [{ tag: '古いタグ', source: 'ai' }, { tag: '手入力', source: 'manual' }] },
+    () => ({ body: { recognition: { ...READ, brand: null } } }),
+  )
+  expect(document.querySelector('.reread')?.textContent).toContain('GoogleのGemini APIに送信されます')
+  await click('AIで読み直す')
+  await waitForText('AIで読み直して、特徴を更新しました')
+  // 本人が入れた名前・カテゴリ・季節も、画像の列も送らない
+  expect(patchBody()).toEqual({
+    colors: ['紺'], material: 'ウール', formality: 3, temp_min: -5, temp_max: 12,
+  })
+  expect(storageCalls()).toEqual([])
+  for (const text of ['シャツ', 'ウール', '-5 – 12℃', 'ローカット', '手入力']) {
+    expect(pageText()).toContain(text)
+  }
+  expect(pageText()).not.toContain('古いタグ')
+})
+
+it('読み直し: 名前なし・other の服には名前とカテゴリも入れる。失敗は理由を出し、何も書き込まない', async () => {
+  let ok = false
+  await openStored({ name: null, category: 'other' }, () =>
+    ok
+      ? { body: { recognition: { ...READ, brand: null, tags: [] } } }
+      : { status: 502, body: { error: { code: 'ai_unavailable', message: '混み合っています。' } } },
+  )
+  await click('AIで読み直す')
+  await waitFor(() =>
+    expect(document.querySelector('.reread [role=alert]')?.textContent).toBe('混み合っています。'),
+  )
+  expect(writes()).toEqual([])
+  ok = true
+  await click('AIで読み直す')
+  await waitForText('AIの名前')
+  expect(patchBody()).toMatchObject({ name: 'AIの名前', category: 'shoes' })
+  // タグを読み取れなかったときは、前のタグを消さない
+  expect(calls.some((c) => c.path === '/rest/v1/item_tags')).toBe(false)
+})
+
+it('読み直し: 画像がなければ出さず、オフラインでは押せない。デモでは保存しない', async () => {
+  await openStored({}, () => undefined)
+  expect(isDisabled('AIで読み直す')).toBe(false)
+  await setOnline(false)
+  expect(isDisabled('AIで読み直す')).toBe(true)
+  await setOnline(true)
+  await waitFor(() => expect(document.querySelector('.offline-bar')).toBeNull())
+
+  calls = []
+  await goTo('#/demo/item/demo-9')
+  await waitForText('袴')
+  expect(findButton('AIで読み直す')).toBeUndefined()
+  await goTo('#/demo/item/demo-2')
+  await click('AIで読み直す')
+  await waitForText('デモでは保存できません')
+  expect(calls).toEqual([])
+})
+
+const BULK_INPUT = 'input[type=file][multiple]'
+async function chooseMany(names: string[]) {
+  const input = document.querySelector<HTMLInputElement>(BULK_INPUT)!
+  const files = names.map((name) => new File([name], name))
+  Object.defineProperty(input, 'files', { value: files, configurable: true })
+  await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+}
+const bulkRows = () => [...document.querySelectorAll('.bulk-list li')].map((li) => li.textContent)
+const savedItems = () =>
+  calls.filter((c) => c.path === '/rest/v1/closet_items' && c.method === 'POST').map((c) => c.body)
+
+it('一括登録: 1枚ずつ読み取って保存する。一部が失敗しても続け、失敗した分だけやり直せる', async () => {
+  signIn()
+  let reject = true
+  let reads = 0
+  const respond = saveHandler(() => {
+    reads++
+    return reads === 2
+      ? { status: 422, body: { error: { code: 'not_recognized', message: '服を見つけられませんでした。' } } }
+      : { body: { recognition: { ...READ, name: `服${reads}` } } }
+  })
+  handler = (call) => {
+    const { name } = (call.body ?? {}) as { name?: string }
+    return reject && call.path === '/rest/v1/closet_items' && name === '服3'
+      ? { status: 403, body: { code: '42501', message: 'denied' } }
+      : respond(call)
+  }
+  await open('#/new')
+  await waitForText('アイテムを追加')
+  await click('写真をまとめて登録')
+  await waitFor(() => expect(document.querySelector(BULK_INPUT)).not.toBeNull())
+  await chooseMany(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg'])
+  expect(bulkRows()).toHaveLength(4)
+  expect(pageText()).toContain('写真1枚につきAI認識を1回使います（1日100回まで、商品候補の検索と共通）')
+  await click('4枚目を外す')
+  expect(bulkRows()).toHaveLength(3)
+  expect(warnsOnUnload()).toBe(true)
+
+  // 1枚目の読み取りの途中で、進み具合を確かめる
+  const original = globalThis.fetch
+  let release = () => {}
+  const waiting = new Promise<void>((resolve) => (release = resolve))
+  vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    if (String(args[0]).includes(RECOGNIZE)) await waiting
+    return original(...args)
+  })
+  await click('まとめて保存（3枚）')
+  expect(pageText()).toContain('3枚中1枚目: AIで読み取り中…')
+  expect(bulkRows()[1]).toContain('待機中')
+  release()
+  await settleText('2枚を登録しました')
+  expect(pageText()).toContain('うち1枚はAIで読み取れなかったため')
+  expect(pageText()).toContain('1枚は保存できませんでした')
+  const [first, second, third] = bulkRows()
+  expect(first).toMatch(/服1.*登録しました・Shoes/)
+  expect(second).toMatch(/名前なし.*登録しました・Other.*服を見つけられませんでした/)
+  expect(third).toMatch(/保存できませんでした.*権限がありません/)
+  expect(savedItems()[1]).toMatchObject({
+    name: null, category: 'other', image_path: expect.stringMatching(/\.jpg$/),
+  })
+  expect(warnsOnUnload()).toBe(true)
+
+  // 読み取りは済んでいるので、やり直しでは回数を使わない
+  reject = false
+  await click('保存できなかった1枚をやり直す')
+  await waitForText('3枚を登録しました')
+  expect(recognizeCalls()).toHaveLength(3)
+  const ids = savedItems().map((b) => (b as { id: string }).id)
+  expect(ids).toHaveLength(4)
+  expect(ids[3]).toBe(ids[2])
+  expect(warnsOnUnload()).toBe(false)
+  await click('クローゼットへ戻る')
+  await waitFor(() => expect(document.querySelectorAll('.card')).toHaveLength(3))
+})
+
+it('一括登録: AIの上限に達したら止まり、残りをAIなしで保存するか選べる', async () => {
+  signIn()
+  let reads = 0
+  handler = saveHandler(() =>
+    ++reads === 1
+      ? { body: { recognition: READ } }
+      : { status: 429, body: { error: { code: 'rate_limited', message: '1日100回までです。' } } },
+  )
+  await open('#/new/bulk')
+  await waitForText('写真をまとめて登録')
+  await chooseMany(['a.jpg', 'b.jpg', 'c.jpg'])
+  await click('まとめて保存（3枚）')
+  await waitForText('1日100回までです。残りの2枚をどうするか選んでください')
+  expect(savedItems()).toHaveLength(1)
+  await click('ここで止める')
+  expect(findButton('残りの2枚を保存')).toBeDefined()
+  await click('残りの2枚を保存')
+  await waitForText('どうするか選んでください')
+  expect(savedItems()).toHaveLength(1)
+  await click('残りはAIなしで保存')
+  await waitForText('3枚を登録しました')
+  expect(recognizeCalls()).toHaveLength(3)
+  expect(savedItems().slice(1)).toMatchObject([
+    { name: null, category: 'other' },
+    { name: null, category: 'other' },
+  ])
+})
+
+it('一括登録: 途中でオフラインになったら、残りを登録せずに止まり、つながると続けられる', async () => {
+  signIn()
+  let reads = 0
+  handler = saveHandler(() => {
+    if (++reads === 2) {
+      disconnected = true
+      window.dispatchEvent(new Event('offline'))
+      return { status: 502, body: { error: { code: 'x', message: '切れました。' } } }
+    }
+    return { body: { recognition: READ } }
+  })
+  await open('#/new/bulk')
+  await waitForText('写真をまとめて登録')
+  await chooseMany(['a.jpg', 'b.jpg'])
+  await click('まとめて保存（2枚）')
+  await settleText('残りの写真は、まだ登録していません')
+  expect(savedItems()).toHaveLength(1)
+  expect(isDisabled('残りの1枚を保存')).toBe(true)
+  await setOnline(true)
+  await waitFor(() => expect(isDisabled('残りの1枚を保存')).toBe(false))
+  await click('残りの1枚を保存')
+  await waitForText('2枚を登録しました')
+  expect(savedItems()).toHaveLength(2)
+})
+
+it('一括登録: 30枚までに絞る。デモでは選べるが、送信も保存もしない', async () => {
+  await open('#/demo/new/bulk')
+  await waitForText('写真をまとめて登録')
+  await chooseMany(Array.from({ length: 32 }, (_, i) => `${i}.jpg`))
+  expect(bulkRows()).toHaveLength(30)
+  expect(pageText()).toContain('2枚は追加していません')
+  await click('まとめて保存（30枚）')
+  await waitForText('デモでは保存できません')
+  expect(bulkRows()[0]).toContain('待機中')
   expect(calls).toEqual([])
 })
 
@@ -1085,6 +1505,10 @@ async function openWithPhoto(storage: Handler) {
 it('Googleレンズ: 未保存の写真を一時保存して新しいタブで開く。同じ写真は送り直さない', async () => {
   const { tab, openTab } = stubTab()
   await openWithPhoto(({ path }) => ({ body: path === LENS_LIST ? [] : UPLOADED }))
+  // 主ボタンはレンズだけで、AIの商品候補は格下げしてある
+  const accents = [...document.querySelectorAll('.button-accent')].map((b) => b.textContent)
+  expect(accents).toEqual(['Googleレンズで探す'])
+  expect(findButton('AIで商品候補を探す')?.className).toContain('button-outline')
   expect(pageText()).toContain('URLを知る人は写真を見られます')
   expect(pageText()).toContain('7日以上たつと')
   expect(lensUploads()).toHaveLength(0) // 押すまでは送らない
@@ -1202,17 +1626,17 @@ const RECOGNIZED = {
   search_keywords: ['グレー スニーカー'],
 }
 
-it('商品候補: 押したときだけ探し、選んだ候補の写真と情報が入る。選び直すと入れ替わる', async () => {
+it('商品候補: 写真も送って似ている度つきで並べ、選んだ候補の写真と情報が入る。選び直すと入れ替わる', async () => {
   signIn()
   handler = ({ path, body }) => {
-    if (path === '/functions/v1/recognize-item') return { body: { recognition: RECOGNIZED } }
+    if (path === RECOGNIZE) return { body: { recognition: RECOGNIZED } }
     if (path === FIND) {
       return {
         body: {
           // price は以前の Edge Function の応答。届いても使わない
           candidates: [
-            { title: '候補A', url: 'https://a.jp/1', shop: 'A店', price: 9999 },
-            { title: '候補B', url: 'https://b.jp/1', shop: null, price: 2000 },
+            { title: '候補A', url: 'https://a.jp/1', shop: 'A店', price: 9999, similarity: 0.82 },
+            { title: '候補B', url: 'https://b.jp/1', shop: null, price: 2000, similarity: 0.3 },
             { title: '候補C', url: 'https://c.jp/1', shop: 'C店', price: 3000, image_url: 'https://cdn.c.jp/1.jpg' },
           ],
           search_suggestions: ['<b id="chip">関連</b>'],
@@ -1241,12 +1665,12 @@ it('商品候補: 押したときだけ探し、選んだ候補の写真と情�
   await open('#/new')
   await waitForText('アイテムを追加')
   await choosePhoto()
-  await click('AIで認識（自分の写真）')
-  await waitForText('AIの認識結果')
-  expect(calls.some((c) => c.path === FIND)).toBe(false) // 自動では探さない
-
-  await click('商品候補を探す')
+  expect(calls.some((c) => c.path === RECOGNIZE || c.path === FIND)).toBe(false) // 自動では探さない
+  await click('AIで商品候補を探す')
   await waitForText('3件の候補があります')
+  expect(calls.filter((c) => c.path === FIND)).toHaveLength(1)
+  const scores = [...document.querySelectorAll('.candidate-similarity')].map((e) => e.textContent)
+  expect(scores).toEqual(['似ている度 82%', '似ている度 30%別の商品かもしれません', '写真と見比べていません'])
   await waitForText('ページを読み取れませんでした')
   await waitForText('商品A')
   await waitForText('商品B')
@@ -1255,6 +1679,7 @@ it('商品候補: 押したときだけ探し、選んだ候補の写真と情�
       name: 'AIの名前', brand: 'AI BRAND', category: 'shoes', pattern: null, material: null, colors: [],
       tags: ['ローカット'], search_keywords: ['グレー スニーカー'],
     },
+    image: { mime_type: 'image/jpeg', data: btoa('jpeg') },
   })
   const shops = [...document.querySelectorAll('.candidate-title + .recognition-note')].map((e) => e.textContent)
   expect(shops).toEqual(['A店', 'b.jp', 'C店'])
@@ -1329,9 +1754,8 @@ it('商品候補: 上限・候補なし・全滅のそれぞれで、理由と�
   await open('#/new')
   await waitForText('アイテムを追加')
   await choosePhoto()
-  await click('AIで認識（自分の写真）')
+  await click('AIで商品候補を探す')
   await waitForText('AIの認識結果')
-  await click('商品候補を探す')
   await waitForText('合わせて1日20回までです。下のリンクから')
   found = { body: { candidates: [], search_suggestions: ['<b>関連</b>'] } }
   await click('商品候補を探す')
@@ -1340,6 +1764,8 @@ it('商品候補: 上限・候補なし・全滅のそれぞれで、理由と�
   found = { body: { candidates: [{ title: '候補', url: 'https://a.jp/1', shop: null }] } }
   await click('候補を探し直す')
   await waitForText('どの候補もページを読み取れませんでした。断られました。')
+  expect(pageText()).toContain('写真とは見比べられなかったため')
+  expect(document.querySelector('.candidate-similarity')).toBeNull()
   expect(pageText()).toContain('検索時の情報（名前や写真など）だけを取り込めます')
   expect(document.querySelector('.search-suggestions')).toBeNull() // 前の検索の分は残さない
   expect(document.querySelectorAll('.search-links a')).toHaveLength(3)
@@ -1354,10 +1780,10 @@ it('商品候補: 上限・候補なし・全滅のそれぞれで、理由と�
 it('デモ: 見本の候補を選ぶと、通信せずにサイトの画像が入る', async () => {
   await open('#/demo/new')
   await waitForText('見本の結果を入れます')
-  await click('AIで認識')
+  await click('AIで商品候補を探す')
   await waitForText('認識結果の見本')
-  await click('商品候補を探す')
   await waitForText('2件の候補があります')
+  expect(pageText()).toContain('似ている度 92%')
   expect(document.querySelector('iframe')).toBeNull()
   await click('「サンバ OG グレー（見本）」（見本ストアA）を選ぶ')
   await waitFor(() => expect(pressed('サイトの画像')).toBe('true'))

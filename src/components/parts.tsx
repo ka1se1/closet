@@ -155,21 +155,16 @@ export function SubHeader({ title, back }: { title: string; back: string }) {
 
 export function Field({
   label,
-  required,
   hint,
   children,
 }: {
   label: string
-  required?: boolean
   hint?: string
   children: ReactNode
 }) {
   return (
     <label className="field">
-      <span className="field-label">
-        {label}
-        {required && <em>必須</em>}
-      </span>
+      <span className="field-label">{label}</span>
       {children}
       {hint && <span className="hint">{hint}</span>}
     </label>
@@ -181,17 +176,15 @@ export function SelectWithCurrent({
   value,
   onChange,
   options,
-  empty = '未設定',
 }: {
   value: string
   onChange: (value: string) => void
   options: [string, string][]
-  empty?: string
 }) {
   const unknown = value !== '' && !options.some(([v]) => v === value)
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">{empty}</option>
+      <option value="">未設定</option>
       {unknown && <option value={value}>{value}</option>}
       {options.map(([v, label]) => (
         <option key={v} value={v}>

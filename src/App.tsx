@@ -44,7 +44,8 @@ export default function App() {
   const toast = useCallback((text: string) => {
     window.clearTimeout(timer.current)
     setMessage(text)
-    timer.current = window.setTimeout(() => setMessage(null), 4000)
+    // 長い文が、読み終わる前に消えないようにする
+    timer.current = window.setTimeout(() => setMessage(null), Math.max(4000, text.length * 100))
   }, [])
 
   useEffect(() => {

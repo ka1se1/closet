@@ -3,6 +3,7 @@ import { EMPTY_FILTER, type ClosetFilter } from '../lib/filter'
 import { formatDateTime } from '../lib/format'
 import { OFFLINE_MESSAGE } from '../lib/offline'
 import { savedScroll, setScroller, setScrollTop, type Route } from '../lib/router'
+import { BulkAddPage } from '../pages/BulkAddPage'
 import { ClosetPage } from '../pages/ClosetPage'
 import { InviteAcceptPage } from '../pages/InvitePages'
 import { ItemFormPage } from '../pages/ItemFormPage'
@@ -82,7 +83,7 @@ export function Shell({
             コーデ
           </a>
           <a
-            {...tab('/new', route.page === 'new')}
+            {...tab('/new', route.page === 'new' || route.page === 'bulk')}
             aria-label="アイテムを追加"
             aria-disabled={offline ? true : undefined}
             onClick={(e) => {
@@ -146,6 +147,8 @@ function CurrentPage({
       return <InviteAcceptPage key={route.code} code={route.code} />
     case 'new':
       return <ItemFormPage key="new" item={null} />
+    case 'bulk':
+      return <BulkAddPage />
     case 'edit':
       return <ItemEdit key={route.id} id={route.id} />
     case 'item': {

@@ -5,7 +5,7 @@ import { toUploadJpeg } from './image'
 import { importErrorMessage, parseImported, siteImageErrorMessage } from './importUrl'
 import { imageFileName, isSiteFile, type ImageSource } from './itemImages'
 import { parseProducts, productsErrorMessage, toProductQuery } from './products'
-import { parseRecognition,recognizeErrorMessage, toBase64, type AiTag } from './recognize'
+import { parseRecognition, toBase64, toRecognitionError, type AiTag } from './recognize'
 import { isUuid, newInviteCode } from './sharing'
 import { supabase } from './supabase'
 import {
@@ -41,6 +41,11 @@ function toItem({ brands, item_tags, ...row }: SelectedItem): ClosetItem {
     brand_name: brands?.name ?? null,
     tags: [...new Set(item_tags.map((t) => t.tag))],
   }
+}
+
+/** Edge Function に渡す写真。縮小し、位置情報などを取り除く */
+async function toImageBody(photo: File) {
+  return { mime_type: 'image/jpeg', data: await toBase64(await toUploadJpeg(photo)) }
 }
 
 function toPartner(row: {
@@ -540,20 +545,21 @@ export function createSupabaseRepo(userId: string): Repo {
       return bucket.getPublicUrl(path).data.publicUrl
     },
 
-    async recognizeItem(photo) {
-      const blob = await toUploadJpeg(photo)
+    async recognizeItem(photo, { quality } = {}) {
       const { data, error } = await supabase.functions.invoke('recognize-item', {
-        body: { image: { mime_type: 'image/jpeg', data: await toBase64(blob) } },
+        body: { image: await toImageBody(photo), quality },
       })
-      if (error) throw new Error(await recognizeErrorMessage(error))
+      if (error) throw await toRecognitionError(error)
       const result = parseRecognition(data)
-      if (!result) throw new Error(await recognizeErrorMessage(null))
+      if (!result) throw await toRecognitionError(null)
       return result
     },
 
-    async findProducts(result) {
+    async findProducts(result, photo) {
+      // 写真は並べ替えに使うだけなので、用意できなければ文字だけで探す
+      const image = await toImageBody(photo).catch(() => undefined)
       const { data, error } = await supabase.functions.invoke('find-product', {
-        body: { query: toProductQuery(result) },
+        body: { query: toProductQuery(result), image },
       })
       if (error) throw new Error(await productsErrorMessage(error))
       const found = parseProducts(data)

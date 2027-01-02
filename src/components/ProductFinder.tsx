@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { errorMessage } from '../lib/errors'
 import {
   describeCandidate,
+  LOW_SIMILARITY,
   suggestionDocument,
   toPickedProduct,
   type ProductCandidate,
@@ -24,13 +25,20 @@ type Row = {
  */
 export function ProductFinder({
   result,
+  photo,
+  autoStart,
   onPick,
 }: {
   result: RecognitionResult
+  /** 認識に使った写真。候補の画像と見比べて、似ている順に並べるために送る */
+  photo: File
+  /** 表示したらすぐに探す。「AIで商品候補を探す」から続けて進むとき */
+  autoStart: boolean
   /** pageRead が false なら、ページを読み取れず、検索時の情報だけを渡している */
   onPick: (url: string, product: ImportedProduct, pageRead: boolean) => void
 }) {
   const { repo } = useStore()
+  const id = useId()
   const finding = useAction()
   const picking = useAction()
   const [rows, setRows] = useState<Row[] | null>(null)
@@ -72,7 +80,7 @@ export function ProductFinder({
   function find() {
     picking.clear()
     return finding.run(async () => {
-      const found = await repo.findProducts(result)
+      const found = await repo.findProducts(result, photo)
       if (!alive.current) return
       setPicked(null)
       setSuggestions(found.suggestions)
@@ -88,6 +96,14 @@ export function ProductFinder({
     })
   }
 
+  // 1日の回数を使うので、描き直しがあっても1回しか始めない
+  const started = useRef(false)
+  useEffect(() => {
+    if (!autoStart || started.current) return
+    started.current = true
+    void find()
+  })
+
   /** ページを読み取れない候補も、検索時の情報で取り込む。自動の読み取りを断る店があるため */
   function pick(candidate: ProductCandidate) {
     const { url } = candidate
@@ -101,12 +117,13 @@ export function ProductFinder({
   }
 
   const allFailed = rows !== null && rows.length > 0 && rows.every((r) => r.error !== null)
+  const compared = rows?.some((r) => r.candidate.similarity !== null) ?? false
 
   return (
     <div className="finder">
       <button
         type="button"
-        className={`button button-full ${rows ? 'button-outline' : 'button-accent'}`}
+        className="button button-full button-outline"
         disabled={finding.busy || picking.busy}
         onClick={find}
       >
@@ -115,7 +132,7 @@ export function ProductFinder({
       <p className="hint">
         {repo.demo
           ? 'デモでは検索せず、見本の候補を出します。'
-          : '認識結果の文字（写真は含みません）を検索サービスのTavilyに送り、商品ページを探します。AI認識と合わせた1日の回数を、1回分使います。'}
+          : '押すたびに、認識と共通の1日の回数を1回分使います。認識結果の文字を検索サービスのTavilyに送って商品ページを探し（写真は送りません）、見つかった候補と縮小した写真をGoogleのGemini APIで見比べます。'}
       </p>
       {finding.error && (
         <p className="form-error" role="alert">
@@ -131,6 +148,9 @@ export function ProductFinder({
         <>
           <p role="status">
             {rows.length}件の候補があります。正しい商品をタップすると、写真と情報を取り込みます。
+            {compared
+              ? '写真に似ている順に並べています。'
+              : '写真とは見比べられなかったため、検索で見つかった順に並べています。'}
           </p>
           {allFailed && (
             <p className="notice" role="status">
@@ -139,8 +159,8 @@ export function ProductFinder({
             </p>
           )}
           <ul className="candidates">
-            {rows.map(({ candidate, product, error }) => {
-              const { url } = candidate
+            {rows.map(({ candidate, product, error }, i) => {
+              const { url, similarity } = candidate
               const { title, shop, image } = describeCandidate(candidate, product)
               return (
                 <li key={url}>
@@ -149,6 +169,7 @@ export function ProductFinder({
                     className="candidate"
                     aria-pressed={picked === url}
                     aria-label={`「${title}」（${shop}）を選ぶ`}
+                    aria-describedby={compared ? `${id}-${i}` : undefined}
                     disabled={picking.busy || finding.busy}
                     onClick={() => pick(candidate)}
                   >
@@ -156,6 +177,16 @@ export function ProductFinder({
                     <span className="candidate-text">
                       <span className="candidate-title">{title}</span>
                       <span className="recognition-note">{shop}</span>
+                      {compared && (
+                        <span className="candidate-similarity" id={`${id}-${i}`}>
+                          {similarity === null
+                            ? '写真と見比べていません'
+                            : `似ている度 ${Math.round(similarity * 100)}%`}
+                          {similarity !== null && similarity < LOW_SIMILARITY && (
+                            <span className="recognition-low">別の商品かもしれません</span>
+                          )}
+                        </span>
+                      )}
                       {picked === url && <span className="candidate-picked">取り込みました</span>}
                       {!product && (
                         <span className="recognition-note">

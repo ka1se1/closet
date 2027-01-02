@@ -74,6 +74,7 @@ const sampleProducts = [
     brand: 'adidas',
     image_url: SAMPLE_SITE_IMAGE,
     site_name: '見本ストアA',
+    similarity: 0.92,
   },
   {
     url: 'https://shop-b.example/products/samba-og-suede',
@@ -81,6 +82,7 @@ const sampleProducts = [
     brand: 'adidas',
     image_url: SAMPLE_SITE_IMAGE,
     site_name: '見本ストアB',
+    similarity: 0.38,
   },
 ]
 
@@ -369,11 +371,12 @@ export function createDemoRepo(): Repo {
     },
     // 検索はしない。Search Suggestions も、Google検索を使うときだけのものなので空
     findProducts: async () => ({
-      candidates: sampleProducts.map(({ url, name, site_name, image_url }) => ({
+      candidates: sampleProducts.map(({ url, name, site_name, image_url, similarity }) => ({
         url,
         title: name,
         shop: site_name,
         image_url,
+        similarity,
       })),
       suggestions: [],
     }),
@@ -391,6 +394,8 @@ export function createDemoRepo(): Repo {
       season: ['spring', 'autumn', 'winter'],
       brand: 'adidas',
       formality: 2,
+      temp_min: 5,
+      temp_max: 25,
       tags: [
         { tag: 'ローカット', confidence: 0.96 },
         { tag: 'ガムソール', confidence: 0.91 },

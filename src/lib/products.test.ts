@@ -8,7 +8,9 @@ import {
   toPickedProduct,
 } from './products'
 
-const CANDIDATE = { title: 'サンバ', url: 'https://www.shop.jp/1', shop: null, image_url: null }
+const CANDIDATE = {
+  title: 'サンバ', url: 'https://www.shop.jp/1', shop: null, image_url: null, similarity: null,
+}
 const PHOTO = 'https://cdn.shop.jp/found.jpg'
 
 it('候補の応答を確かめ、使えないものと重複を捨てる', () => {
@@ -35,6 +37,13 @@ it('候補の画像は http(s) のURLだけを受け取り、なければ null �
   for (const v of [undefined, null, '', 1, {}, 'x', 'javascript:alert(1)', 'data:image/png;base64,AA']) {
     expect(image(v)).toBeNull()
   }
+})
+
+it('似ている度は0〜1の数だけを受け取り、なければ null にする', () => {
+  const similarity = (v: unknown) =>
+    parseProducts({ candidates: [{ ...CANDIDATE, similarity: v }] })?.candidates[0].similarity
+  expect([0, 0.82, 3, -1].map(similarity)).toEqual([0, 0.82, 1, 0])
+  for (const v of [undefined, null, '0.8', NaN]) expect(similarity(v)).toBeNull()
 })
 
 it('Search Suggestions を受け取り、リンクが新しいタブで開く文書に、変えずに入れる', () => {

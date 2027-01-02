@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { CloseIcon } from '../components/icons'
 import { ImageChoices } from '../components/ImageChoices'
-import { ColorDot, Field, SelectWithCurrent, SubHeader } from '../components/parts'
+import { ColorDot, EditLink, Field, SelectWithCurrent, SubHeader } from '../components/parts'
 import { RecognitionSummary } from '../components/RecognitionSummary'
+import { loadMainImage, needsRecognition, toFillTarget, toItemFields } from '../lib/autofill'
 import { hasChanges, sameValue } from '../lib/changes'
 import { COMMON_COLORS, parseColors, resolveColor } from '../lib/colors'
 import { errorMessage } from '../lib/errors'
@@ -21,46 +22,38 @@ import {
   type ItemImages,
   type Photo,
 } from '../lib/itemImages'
-import { categoryLabel, categoryList, FORMALITY, formalityLabel, SEASONS } from '../lib/labels'
+import { categoryLabel, categoryList, SEASONS } from '../lib/labels'
+import { OFFLINE_MESSAGE } from '../lib/offline'
 import {
+  AI_DAILY_LIMIT,
+  AI_DISCLOSURE,
   buildLensUrl,
   fillFromRecognition,
+  RecognitionError,
+  withManualHint,
   type FillRow,
   type RecognitionResult,
 } from '../lib/recognize'
 import { replaceRoute } from '../lib/router'
 import type { ClosetItem, ImportedProduct, ItemFields } from '../lib/types'
-import { useHref, useStore } from '../store'
+import { useHref, useStore, useToast } from '../store'
 import { useAction } from '../useAction'
 import { useUnsavedGuard } from '../useUnsavedGuard'
 
 const NEW_BRAND = '(new)'
-const text = (v: string | number | null | undefined) => (v === null || v === undefined ? '' : String(v))
-const orNull = (v: string) => v.trim() || null
 
+/** 素材・柄・フォーマル度・気温は入力欄がない。AIが入れた値と保存済みの値を、ここで持っておく */
 function initialValues(item: ClosetItem | null) {
+  const { name, category, pattern, material, formality, temp_min, temp_max } = toFillTarget(item)
   return {
-    name: text(item?.name),
-    category: text(item?.category),
-    size: text(item?.size),
-    pattern: text(item?.pattern),
-    material: text(item?.material),
-    formality: text(item?.formality),
-    temp_min: text(item?.temp_min),
-    temp_max: text(item?.temp_max),
-    original_url: text(item?.original_url),
+    name, category, pattern, material, formality, temp_min, temp_max,
+    size: item?.size ?? '',
+    original_url: item?.original_url ?? '',
   }
 }
 type Values = ReturnType<typeof initialValues>
 /** 商品ページの内容を入れる先 */
 type ProductKey = 'name' | 'brand' | 'siteUrl'
-
-function toInteger(label: string, value: string): number | null {
-  if (!value.trim()) return null
-  const n = Number(value)
-  if (!Number.isInteger(n)) throw new Error(`${label}は整数で入力してください。`)
-  return n
-}
 
 function toUrl(label: string, value: string): string | null {
   if (!value.trim()) return null
@@ -69,33 +62,21 @@ function toUrl(label: string, value: string): string | null {
 }
 
 function toFields(v: Values, colors: string[], season: string[], imageUrl: string): ItemFields {
-  if (!v.name.trim()) throw new Error('名前を入力してください。')
-  if (!v.category) throw new Error('カテゴリを選んでください。')
-  const temp_min = toInteger('気温の下限', v.temp_min)
-  const temp_max = toInteger('気温の上限', v.temp_max)
-  if (temp_min !== null && temp_max !== null && temp_min > temp_max) {
-    throw new Error('気温の下限が上限より高くなっています。')
-  }
-  return {
-    name: v.name.trim(),
-    category: v.category,
-    colors,
-    season,
-    size: orNull(v.size),
-    pattern: orNull(v.pattern),
-    material: orNull(v.material),
-    formality: toInteger('フォーマル度', v.formality),
-    temp_min,
-    temp_max,
-    original_url: toUrl('商品ページURL', v.original_url),
-    image_url: toUrl('画像URL', imageUrl),
-  }
+  return toItemFields(
+    { ...v, colors, season },
+    {
+      size: v.size.trim() || null,
+      original_url: toUrl('商品ページURL', v.original_url),
+      image_url: toUrl('画像URL', imageUrl),
+    },
+  )
 }
 
 /** item は開いた時点のもの。一覧を読み直しても差し替えない（Shell で固定している） */
 export function ItemFormPage({ item }: { item: ClosetItem | null }) {
-  const { data, repo, saveItem } = useStore()
+  const { data, offline, repo, saveItem } = useStore()
   const link = useHref()
+  const toast = useToast()
   const [id] = useState(() => item?.id ?? crypto.randomUUID())
   const [values, setValues] = useState(() => initialValues(item))
   const [colors, setColors] = useState(item?.colors ?? [])
@@ -104,8 +85,16 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   const [brand, setBrand] = useState(item?.brand_name ?? '')
   const [newBrand, setNewBrand] = useState('')
   const [images, setImages] = useState(() => initialImages(item))
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState<'reading' | 'saving' | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const alive = useRef(false)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
 
   const { photo } = images
   useEffect(() => {
@@ -135,10 +124,13 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
   }
 
   const recognizing = useAction()
+  // メインの画像を読み取った結果。画像が同じあいだは、保存でも使い回して回数を減らさない
   const [recognized, setRecognized] = useState<{
     result: RecognitionResult
+    photo: File
     rows: FillRow[]
-    serial: number
+    /** 続けて商品候補を探す */
+    autoFind: boolean
   } | null>(null)
 
   // 通信を待っている間の入力や画像の変更を、結果が届いた時点で見るための控え
@@ -174,39 +166,57 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     return next
   }
 
-  /** メインの画像を、AIに渡せるファイルにする */
-  async function loadMainImage(): Promise<File> {
-    if (repo.demo) return new File([], 'demo.jpg') // デモの認識は画像を見ない
-    if (images.main === 'mine') return photo?.file ?? repo.fetchStoredImage(images.storedPhoto!)
-    if (images.main === null) throw new Error('先に画像を選んでください。')
-    const path = storedSitePath(images)
-    return path ? repo.fetchStoredImage(path) : repo.fetchSiteImage(images.siteUrl.trim())
+  /** メインの画像をAIで読み取る。フォームにはまだ入れない */
+  async function readMain(quality: 'high' | 'normal') {
+    const check = () => {
+      if (!sameMain(latest.current.images, images)) {
+        throw new Error('読み取り中にメインの画像が変わりました。もう一度お試しください。')
+      }
+    }
+    const file = await loadMainImage(repo, images)
+    check() // 使わない画像を送って、1日の回数を減らさない
+    const result = await repo.recognizeItem(file, { quality })
+    check()
+    return { result, photo: file }
   }
 
-  /** メインの画像をAIで読み取り、空いている項目へ入れる。保存はしない */
-  function recognize() {
+  /**
+   * 認識結果を、空いている項目へ入れる。待っている間の入力を消さないよう、最新の値に対して行い、
+   * 描き直しを待たずに続けて保存できるよう、控えのほうも書き換える
+   */
+  function applyRecognition(result: RecognitionResult, addToLists: boolean): FillRow[] {
+    const now = latest.current
+    const { next, rows } = fillFromRecognition(
+      { ...now.values, colors: now.colors, season: now.season, brand: now.brandName },
+      result,
+      { addToLists },
+    )
+    const { colors: nextColors, season: nextSeason, brand: nextBrand, ...features } = next
+    const filled = { ...now.values, ...features }
+    setValues(filled)
+    setColors(nextColors)
+    setSeason(nextSeason)
+    if (filled.name !== now.values.name) aiGuess.current.name = filled.name
+    let brandNext = now.brandName
+    if (nextBrand !== now.brandName) {
+      brandNext = chooseBrand(nextBrand)
+      aiGuess.current.brand = brandNext
+    }
+    latest.current = {
+      ...now, values: filled, colors: nextColors, season: nextSeason, brandName: brandNext,
+    }
+    return rows
+  }
+
+  /** 精度を優先して読み取り、空いている項目へ入れて、そのまま商品候補を探す。保存はしない */
+  function findCandidates() {
     return recognizing.run(async () => {
-      const changed = () => {
-        if (!sameMain(latest.current.images, images)) {
-          throw new Error('認識中にメインの画像が変わりました。もう一度「AIで認識」を押してください。')
-        }
+      try {
+        const read = await readMain('high')
+        setRecognized({ ...read, rows: applyRecognition(read.result, true), autoFind: true })
+      } catch (e) {
+        throw e instanceof RecognitionError ? new Error(withManualHint(e.message)) : e
       }
-      const file = await loadMainImage()
-      changed() // 使わない画像を送って、1日の回数を減らさない
-      const result = await repo.recognizeItem(file)
-      changed()
-      const now = latest.current
-      const { next, rows } = fillFromRecognition(
-        { ...now.values, colors: now.colors, season: now.season, brand: now.brandName },
-        result,
-      )
-      const { name, category, pattern, material, formality } = next
-      setValues((v) => ({ ...v, name, category, pattern, material, formality }))
-      setColors(next.colors)
-      setSeason(next.season)
-      if (name !== now.values.name) aiGuess.current.name = name
-      if (next.brand !== now.brandName) aiGuess.current.brand = chooseBrand(next.brand)
-      setRecognized((prev) => ({ result, rows, serial: (prev?.serial ?? 0) + 1 }))
     })
   }
 
@@ -306,7 +316,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       labels.length > 0
         ? `${labels.join('・')}を${pageRead ? '読み取り、' : ''}空いている項目に入れました。`
         : ''
-    setImported(`${source}${filled}${imageNote}内容を確認し、カテゴリを選んで保存してください。`)
+    setImported(`${source}${filled}${imageNote}内容を確認して保存してください。`)
   }
 
   /** 「商品ページURL」欄のページを読み取る */
@@ -334,6 +344,7 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       !sameValue(newBrand, '') ||
       !sameValue(colorDraft, '') ||
       !sameImages(initialImages(item), images) ||
+      saving !== null ||
       recognized !== null ||
       imported !== null,
   )
@@ -365,37 +376,98 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
     return '自分の写真を追加しても、選び直すまでメインは変わりません。'
   }
 
+  /** 保存のときにAIで読み取るか。デモは保存できないので、見本を入れない */
+  const willRead =
+    !repo.demo &&
+    !recognized &&
+    needsRecognition(item, images, { ...values, colors, season, brand: brandName })
+
+  /** 保存を押したときに写真がどう使われるかを、ボタンのそばで知らせる */
+  const saveHint = () => {
+    if (repo.demo) return 'デモでは、写真の送信も保存もしません。'
+    if (images.main === null) return '画像がないため、AIは使いません。空欄のままでも保存できます。'
+    if (recognized) {
+      return '読み取り済みの結果を使って保存します。写真をもう一度AIに送ることはありません。'
+    }
+    if (!willRead) {
+      return '読み取り済みか、項目がそろっている服なので、この保存ではAIを使いません。読み直すには、詳細の「AIで読み直す」を使ってください。'
+    }
+    return `保存を押すと、空欄をAIで埋めてから保存します。${AI_DISCLOSURE}1日の回数（${AI_DAILY_LIMIT}回）を1回分使います。読み取れなくても保存はできます。`
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault()
+    if (saving || recognizing.busy) return
     setError(null)
-    let fields: ItemFields
+    if (offline) {
+      setError(OFFLINE_MESSAGE)
+      return
+    }
+    // 確定前の色入力も取りこぼさない。なければ、変えていない色を書き換えないようそのまま渡す
+    if (colorDraft.trim()) {
+      latest.current = {
+        ...latest.current, colors: parseColors([...colors, colorDraft].join(',')),
+      }
+      commitDraft()
+    }
+    const fields = () => {
+      const now = latest.current
+      return toFields(now.values, now.colors, now.season, now.images.siteUrl)
+    }
     try {
-      // 確定前の色入力も取りこぼさない。なければ、変えていない色を書き換えないようそのまま渡す
-      fields = toFields(
-        values,
-        colorDraft.trim() ? parseColors([...colors, colorDraft].join(',')) : colors,
-        season,
-        images.siteUrl,
-      )
+      fields() // URLの間違いは、AIに送る前に知らせる
     } catch (err) {
       setError(errorMessage(err))
       return
     }
-    setBusy(true)
+
+    let result = recognized?.result
+    let note = ''
+    if (recognized) {
+      // 一度フォームに入れた項目は、本人が見て消したのかもしれないので、空でも入れ直さない
+      const given = recognized.rows
+        .filter((r) => r.filled)
+        .map(({ key }) => [key, key === 'colors' || key === 'season' ? [] : null])
+      applyRecognition({ ...recognized.result, ...Object.fromEntries(given) }, false)
+    } else if (willRead) {
+      setSaving('reading')
+      try {
+        const read = await readMain('normal')
+        result = read.result
+        // 保存済みの服の色と季節は、本人が確かめたものなので足さない
+        setRecognized({ ...read, rows: applyRecognition(result, item === null), autoFind: false })
+      } catch (err) {
+        // 読み取れなくても、保存は止めない
+        note = `AIでは読み取れませんでした（${errorMessage(err).replace(/。$/, '')}）。詳細の「AIで読み直す」から、あとで試せます。`
+      }
+      // 待っている間に、入力を捨ててよいと答えて画面を離れている
+      if (!alive.current) {
+        toast('画面を離れたため、保存を中止しました。')
+        return
+      }
+    }
+
+    setSaving('saving')
     try {
-      const saved = await saveItem({
-        id,
-        previous: item,
-        fields,
-        brandName,
-        ...toSaveImages(images),
-        aiTags: recognized?.result.tags,
-      })
+      const now = latest.current
+      const mainChanged = item !== null && !sameMain(initialImages(item), now.images)
+      const saved = await saveItem(
+        {
+          id,
+          previous: item,
+          fields: fields(),
+          brandName: now.brandName,
+          ...toSaveImages(now.images),
+          // 新しい写真で何も付かなかったら前のタグは消す。同じ写真なら、前のタグを残す
+          aiTags: result && (result.tags.length > 0 || mainChanged) ? result.tags : undefined,
+        },
+        note,
+      )
       releaseGuard()
-      replaceRoute(link(`/item/${saved.id}`))
+      if (alive.current) replaceRoute(link(`/item/${saved.id}`))
     } catch (err) {
       setError(errorMessage(err))
-      setBusy(false)
+      setSaving(null)
     }
   }
 
@@ -404,9 +476,14 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
       <SubHeader title={item ? 'アイテムを編集' : 'アイテムを追加'} back={cancelHref} />
 
       <form className="form" onSubmit={submit} noValidate>
-        {/* 情報の入口をまとめた節。写真の認識 → 商品ページ探し → URLの読み取り、の順に並べ、
-            結果を下の各項目へ流し込む */}
-        <section>
+        {!item && (
+          <EditLink className="text-link" path="/new/bulk">
+            写真をまとめて登録
+          </EditLink>
+        )}
+        {/* 情報の入口をまとめた節。Googleレンズ → 商品ページURLの読み取り → AIの商品候補、の順に
+            並べ、結果を下の各項目へ流し込む。保存中は、送った内容とずれないよう触れなくする */}
+        <section inert={saving !== null}>
           <h2>写真と商品ページ</h2>
           <div className="image-picker">
             <ImageChoices
@@ -436,77 +513,50 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
             </p>
           </div>
 
-          <div className="recognize">
-            <button
-              type="button"
-              className="button button-accent button-full"
-              disabled={recognizing.busy || (!mainLabel && !repo.demo)}
-              onClick={recognize}
-            >
-              {recognizing.busy
-                ? '認識しています…'
-                : `AIで認識${mainLabel ? `（${mainLabel}）` : ''}`}
-            </button>
-            <p className="hint">
-              {repo.demo
-                ? 'デモでは画像を送信せず、見本の結果を入れます。画像を選ばなくても試せます。'
-                : `${mainLabel ? 'メインの画像を読み取ります。' : '画像を選ぶと使えます。'}押すと、縮小した画像がGoogleのGemini APIに送信されます。結果は空いている項目に入り、自動では保存されません。`}
-            </p>
-            {recognizing.error && (
-              <p className="form-error" role="alert">
-                {recognizing.error}
-              </p>
-            )}
-            {recognized && (
-              <RecognitionSummary
-                key={recognized.serial} // 認識し直したら、前の結果で探した候補は捨てる
-                result={recognized.result}
-                rows={recognized.rows}
-                demo={repo.demo}
-                onPickProduct={pickProduct}
-              />
-            )}
-            {(publicImage || unsavedPhoto) && (
-              <div className="lens">
-                {publicImage ? (
-                  <a
-                    className="button button-outline button-full"
-                    href={buildLensUrl(publicImage)}
-                    target="_blank"
-                    rel="noopener noreferrer"
+          {(publicImage || unsavedPhoto) && (
+            <div className="lens">
+              {publicImage ? (
+                <a
+                  className="button button-accent button-full"
+                  href={buildLensUrl(publicImage)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Googleレンズで探す
+                </a>
+              ) : (
+                unsavedPhoto && (
+                  <button
+                    type="button"
+                    className="button button-accent button-full"
+                    disabled={lens.busy}
+                    onClick={() => searchLens(unsavedPhoto)}
                   >
-                    Googleレンズで探す
-                  </a>
-                ) : (
-                  unsavedPhoto && (
-                    <button
-                      type="button"
-                      className="button button-outline button-full"
-                      disabled={lens.busy}
-                      onClick={() => searchLens(unsavedPhoto)}
-                    >
-                      {lens.busy ? '写真を準備しています…' : 'Googleレンズで探す'}
-                    </button>
-                  )
-                )}
-                <p className="hint">
-                  {unsavedPhoto
-                    ? '押すと、縮小して位置情報などを取り除いた写真を一時保存し、そのURLをGoogleに渡して似た商品を探します。URLを知る人は写真を見られます。一時保存した写真は、7日以上たつと、次にこの機能で写真を一時保存するときに削除されます。'
-                    : 'メインの画像のURLをGoogleに渡して似た商品を探します。URLを知る人は写真を見られます。'}
+                    {lens.busy ? '写真を準備しています…' : 'Googleレンズで探す'}
+                  </button>
+                )
+              )}
+              <p>同じ商品を見つけたら、そのページのURLを下の「商品ページURL」に貼って読み取ります。</p>
+              <p className="hint">
+                {unsavedPhoto
+                  ? '押すと、縮小して位置情報などを取り除いた写真を一時保存し、そのURLをGoogleに渡して似た商品を探します。URLを知る人は写真を見られます。一時保存した写真は、7日以上たつと、次にこの機能で写真を一時保存するときに削除されます。'
+                  : 'メインの画像のURLをGoogleに渡して似た商品を探します。URLを知る人は写真を見られます。'}
+              </p>
+              {lensReady?.blocked && (
+                <p className="notice" role="status">
+                  写真の準備ができました。新しいタブを開けなかったため、もう一度「Googleレンズで探す」を押してください。
                 </p>
-                {lensReady?.blocked && (
-                  <p className="notice" role="status">
-                    写真の準備ができました。新しいタブを開けなかったため、もう一度「Googleレンズで探す」を押してください。
-                  </p>
-                )}
-                {lens.error && (
-                  <p className="form-error" role="alert">
-                    {lens.error}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
+              )}
+              {lens.error && (
+                <p className="form-error" role="alert">
+                  {lens.error}
+                </p>
+              )}
+            </div>
+          )}
+          {repo.demo && mainLabel && (
+            <p className="hint">ログインすると、ここから写真をGoogleレンズに渡して商品を探せます。</p>
+          )}
 
           <div className="field">
             <label className="field-label" htmlFor="page-url">
@@ -559,18 +609,55 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
               }}
             />
           </Field>
+
+          <div className="recognize">
+            {!recognized && (
+              <>
+                <button
+                  type="button"
+                  className="button button-outline button-full"
+                  disabled={recognizing.busy || (!mainLabel && !repo.demo)}
+                  onClick={findCandidates}
+                >
+                  {recognizing.busy ? 'AIで読み取っています…' : 'AIで商品候補を探す'}
+                </button>
+                <p className="hint">
+                  {repo.demo
+                    ? 'デモでは画像を送信せず、見本の結果を入れます。画像を選ばなくても試せます。'
+                    : `${mainLabel ? `Googleレンズで見つからないときの補助です。メインの画像（${mainLabel}）をAIで読み取り、続けて商品ページの候補を探します。` : '画像を選ぶと使えます。'}1日の回数（${AI_DAILY_LIMIT}回）を2回分（読み取りと候補の検索で1回ずつ）使います。読み取りと候補の見比べで、${AI_DISCLOSURE}結果は空いている項目に入り、自動では保存されません。`}
+                </p>
+              </>
+            )}
+            {recognizing.error && (
+              <p className="form-error" role="alert">
+                {recognizing.error}
+              </p>
+            )}
+            {recognized && (
+              <RecognitionSummary
+                result={recognized.result}
+                photo={recognized.photo}
+                rows={recognized.rows}
+                demo={repo.demo}
+                autoFind={recognized.autoFind}
+                onPickProduct={pickProduct}
+              />
+            )}
+          </div>
         </section>
 
-        <section>
+        <section inert={saving !== null}>
           <h2>基本情報</h2>
-          <Field label="名前" required>
-            <input type="text" required {...bind('name')} />
+          <p className="hint">
+            分かるものだけで大丈夫です。画像があれば、空欄は保存時にAIが埋めます（サイズを除く）。素材・柄・フォーマル度・気温の目安も、保存時にAIが写真から読み取って入れます。
+          </p>
+          <Field label="名前">
+            <input type="text" {...bind('name')} />
           </Field>
-          <Field label="カテゴリ" required>
+          <Field label="カテゴリ">
             <SelectWithCurrent
               value={values.category}
               onChange={set('category')}
-              empty="選んでください"
               // AIが選んだ onepiece などは、手持ちの服になくても選択肢に出す
               options={categoryList([
                 ...data.items,
@@ -679,44 +766,22 @@ export function ItemFormPage({ item }: { item: ClosetItem | null }) {
           </Field>
         </section>
 
-        <section>
-          <h2>特徴</h2>
-          <div className="two-col">
-            <Field label="素材">
-              <input type="text" {...bind('material')} />
-            </Field>
-            <Field label="柄">
-              <input type="text" {...bind('pattern')} />
-            </Field>
-          </div>
-          <Field label="フォーマル度">
-            <SelectWithCurrent
-              value={values.formality}
-              onChange={set('formality')}
-              options={FORMALITY.map(([n]) => [String(n), `${n} ${formalityLabel(n)}`])}
-            />
-          </Field>
-          <div className="two-col">
-            <Field label="気温の下限（℃）">
-              <input type="number" step="1" {...bind('temp_min')} />
-            </Field>
-            <Field label="気温の上限（℃）">
-              <input type="number" step="1" {...bind('temp_max')} />
-            </Field>
-          </div>
-        </section>
-
         {error && (
           <p className="form-error" role="alert">
             {error}
           </p>
         )}
+        <p className="hint">{saveHint()}</p>
         <div className="button-row">
           <a className="button button-outline" href={cancelHref}>
             キャンセル
           </a>
-          <button type="submit" className="button" disabled={busy}>
-            {busy ? '保存しています…' : '保存する'}
+          <button type="submit" className="button" disabled={saving !== null || recognizing.busy}>
+            {saving === 'reading'
+              ? 'AIで読み取っています…'
+              : saving === 'saving'
+                ? '保存しています…'
+                : '保存する'}
           </button>
         </div>
       </form>
